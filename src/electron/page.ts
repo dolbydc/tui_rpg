@@ -2,7 +2,19 @@
 // (map, character, inventory, quests, who's here). Everything is worked out here, in the main process, so the
 // page only puts it on screen: files become URLs, stats get their bonuses, the map becomes shapes.
 import { pathToFileURL } from "node:url";
-import { clock, formatBonus, statBonus, type Game, type GameView, type MapView, type Minds } from "../engine/api.js";
+import {
+  clock,
+  formatBonus,
+  isOpen,
+  statBonus,
+  type AreaSize,
+  type Game,
+  type GameView,
+  type MapCell,
+  type MapView,
+  type Minds,
+  type Terrain,
+} from "../engine/api.js";
 
 export interface PageView {
   title: string;
@@ -23,9 +35,12 @@ export interface PageView {
       talking?: boolean;
       speaking?: boolean;
     }[];
+    /** The player's own portrait, shown at the bottom right of the picture: `drawing` while it's on its way. */
+    avatar?: { url?: string; drawing?: boolean; appearance: string };
     character: {
       name: string;
       pronouns: string;
+      appearance?: string;
       hp: number;
       maxHp: number;
       level: number;
@@ -40,6 +55,8 @@ export interface PageView {
     time: { day: string; clock: string };
     inventory: string[];
     quests: { title: string; done: boolean }[];
+    /** How the campaign ended, once it's over: shown across the picture. */
+    ending?: { title: string; outcome: "victory" | "defeat"; text: string };
     /** The map round the player, for the panel. */
     map: MapShapes;
     /** All of this level, for the map opened full-size. */
@@ -63,73 +80,248 @@ export interface MindsShapes {
   links: { a: string; b: string; weight: number }[];
 }
 
-/** The map as boxes and lines in SVG user units; the page scales the whole thing to fit. */
+/**
+ * The map as a grid of tiles, in SVG user units (the page scales it to fit): each place takes a square block of
+ * the grid, and within it is drawn as what it is. A room, a module or a cave is a walled floor sized to the
+ * place; a corridor runs to the sides it leads off; open ground (a street, grass, woods, sand) fills its block and
+ * runs into the open ground beside it, and a building beside open ground stands on it. Ways between places are
+ * passages from one floor to the next, with a door where one goes through a wall; ways to places not yet seen
+ * lead off into the fog.
+ */
 export interface MapShapes {
   /** "minX minY width height", for the SVG's viewBox: the whole map, or as much of it round the player as fits. */
   viewBox: string;
-  /** Each place's box. */
-  box: { w: number; h: number };
+  /** A grid square's size. */
+  tile: number;
   /** "1 below ground", "2 up"; undefined on the ground. */
   level?: string;
-  links: { x1: number; y1: number; x2: number; y2: number; stub: boolean }[];
+  /** What's drawn, bottom first: the open ground buildings stand on, then floors (places and the passages between). */
+  grounds: Area[];
+  floors: (Area & { walled: boolean })[];
+  /** A door in a wall, across a passage: `across` the way it runs ("h": a door in a wall running east-west). */
+  doors: { x: number; y: number; across: "h" | "v"; width: number; terrain: Terrain; locked?: boolean }[];
+  /** A padlock where a locked way runs between two stretches of open ground (no wall to put a door in). */
+  gates: { x: number; y: number }[];
+  /** Where an exit leads off into somewhere not yet seen. */
+  unknowns: { x: number; y: number }[];
   places: {
+    /** Its block's centre. */
     x: number;
     y: number;
+    /** The top of its floor, for its name. */
+    top: number;
     label: string;
     here: boolean;
+    terrain: Terrain;
     /** Who's there, where the player is: "@" for the player, an initial or "?" for each other person. */
     people: string[];
     items: number;
     stairs: { up: boolean; down: boolean };
-    /** Its picture, shown in its box. */
-    url?: string;
   }[];
 }
 
-/** A place's box: its picture across the top, its name in a strip along the bottom. */
-const BOX = { w: 150, h: 112 };
-const PITCH = { x: 210, y: 160 };
-/** Room round the edge for exits off it. */
-const MARGIN = 28;
+export interface Area {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  terrain: Terrain;
+}
+
+/** A grid square, in map units; each place's block is BLOCK squares a side. */
+const TILE = 18;
+const BLOCK = 8;
+/** Passages and corridors are this many squares wide. */
+const PASSAGE = 2;
+/** How far a walled floor sits in from its block's edge, by size. */
+const INSET: Record<AreaSize, number> = { small: 2, medium: 1, large: 0 };
+/** Room round the edge, for the fog marks of exits off it. */
+const MARGIN = TILE * 2;
 /** The most places shown across and down; a bigger map is shown round the player, as the terminal's is. */
 const SHOWN = { across: 3, down: 3 };
 
-/** The map as shapes: round the player, as much as SHOWN allows (`crop`), or all of the level. */
+type Side = "n" | "e" | "s" | "w";
+const STEP: Record<Side, { x: number; y: number }> = { n: { x: 0, y: -1 }, e: { x: 1, y: 0 }, s: { x: 0, y: 1 }, w: { x: -1, y: 0 } };
+const OPPOSITE: Record<Side, Side> = { n: "s", e: "w", s: "n", w: "e" };
+
+function sideOf(from: { x: number; y: number }, to: { x: number; y: number }): Side | undefined {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  if (Math.abs(dx) + Math.abs(dy) !== 1) return undefined;
+  return dx === 1 ? "e" : dx === -1 ? "w" : dy === 1 ? "s" : "n";
+}
+
+const key = (p: { x: number; y: number }) => `${p.x},${p.y}`;
+
+/** The map as tiles: round the player, as much as SHOWN allows (`crop`), or all of the level. */
 export function mapShapes(map: MapView, crop = true): MapShapes {
-  const at = (p: { x: number; y: number }) => ({ x: p.x * PITCH.x, y: p.y * PITCH.y });
-  const centre = (p: { x: number; y: number }) => ({ x: p.x * PITCH.x + BOX.w / 2, y: p.y * PITCH.y + BOX.h / 2 });
-  const visited = new Set(map.cells.map((c) => `${c.position.x},${c.position.y}`));
-  const places = map.cells.map((cell) => ({
-    ...at(cell.position),
-    label: cell.label,
-    here: cell.here,
-    people: cell.here ? ["@", ...cell.people.map((p) => p ?? "?")] : [],
-    items: cell.items,
-    stairs: cell.stairs,
-    ...(cell.image && { url: pathToFileURL(cell.image).href }),
-  }));
-  const links = map.links.map(({ from, to }) => {
-    const a = centre(from);
-    const b = centre(to);
-    // An exit to somewhere not yet visited leads off its box, halfway to where the next place would be.
-    const stub = !visited.has(`${to.x},${to.y}`);
-    return stub ? { x1: a.x, y1: a.y, x2: (a.x + b.x) / 2, y2: (a.y + b.y) / 2, stub } : { x1: a.x, y1: a.y, x2: b.x, y2: b.y, stub };
+  const cells = new Map(map.cells.map((c) => [key(c.position), c]));
+  // Which sides of each place have a way out, and to where.
+  const ways = new Map<string, { side: Side; to: { x: number; y: number }; locked?: boolean }[]>();
+  for (const { from, to, locked } of map.links) {
+    const side = sideOf(from, to);
+    if (!side) continue;
+    if (cells.has(key(from))) ways.set(key(from), [...(ways.get(key(from)) ?? []), { side, to, ...(locked && { locked }) }]);
+    if (cells.has(key(to))) ways.set(key(to), [...(ways.get(key(to)) ?? []), { side: OPPOSITE[side], to: from, ...(locked && { locked }) }]);
+  }
+  const half = BLOCK / 2;
+  const sides = (cell: MapCell) => new Set((ways.get(key(cell.position)) ?? []).map((w) => w.side));
+  /** How far a place's floor reaches from its block's centre towards a side, in squares. */
+  const reach = (cell: MapCell, side: Side): number => {
+    if (isOpen(cell.terrain)) return half;
+    if (cell.terrain === "corridor") return corridorSides(sides(cell)).has(side) ? half : PASSAGE / 2;
+    return half - INSET[cell.size];
+  };
+  /** A rectangle in squares, from a block's top-left, as map units. */
+  const at = (cell: MapCell, x: number, y: number, w: number, h: number, terrain = cell.terrain): Area => ({
+    x: (cell.position.x * BLOCK + x) * TILE,
+    y: (cell.position.y * BLOCK + y) * TILE,
+    w: w * TILE,
+    h: h * TILE,
+    terrain,
   });
-  const xs = [...places.flatMap((p) => [p.x, p.x + BOX.w]), ...links.flatMap((l) => [l.x1, l.x2])];
-  const ys = [...places.flatMap((p) => [p.y, p.y + BOX.h]), ...links.flatMap((l) => [l.y1, l.y2])];
-  const [minX, maxX, minY, maxY] = xs.length ? [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)] : [0, BOX.w, 0, BOX.h];
-  const here = places.find((p) => p.here) ?? { x: minX, y: minY };
-  const across = crop ? SHOWN.across * PITCH.x - (PITCH.x - BOX.w) : Infinity;
-  const down = crop ? SHOWN.down * PITCH.y - (PITCH.y - BOX.h) : Infinity;
-  const x = window1d(minX, maxX, here.x + BOX.w / 2, across);
-  const y = window1d(minY, maxY, here.y + BOX.h / 2, down);
+
+  const grounds: Area[] = [];
+  const floors: MapShapes["floors"] = [];
+  const doors: MapShapes["doors"] = [];
+  const gates: MapShapes["gates"] = [];
+  const unknowns: MapShapes["unknowns"] = [];
+  const p0 = half - PASSAGE / 2;
+  /** The open ground each building stands on. */
+  const groundOf = new Map<string, Terrain>();
+
+  // A building or a cave mouth beside open ground stands on it; so does a cave beside something standing on it
+  // (a pit out on the plain, reached by rover).
+  const neighbours = (cell: MapCell) => (ways.get(key(cell.position)) ?? []).flatMap((w) => cells.get(key(w.to)) ?? []);
+  for (const cell of map.cells) {
+    const open = neighbours(cell).find((c) => isOpen(c.terrain));
+    if (!isOpen(cell.terrain) && open) groundOf.set(key(cell.position), open.terrain);
+  }
+  for (const cell of map.cells) {
+    if (cell.terrain !== "rock" || groundOf.has(key(cell.position))) continue;
+    const outside = neighbours(cell).find((c) => groundOf.has(key(c.position)));
+    if (outside) groundOf.set(key(cell.position), groundOf.get(key(outside.position))!);
+  }
+
+  for (const cell of map.cells) {
+    const walled = !isOpen(cell.terrain);
+    if (!walled) {
+      floors.push({ ...at(cell, 0, 0, BLOCK, BLOCK), walled });
+      continue;
+    }
+    const ground = groundOf.get(key(cell.position));
+    if (ground) grounds.push(at(cell, 0, 0, BLOCK, BLOCK, ground));
+    if (cell.terrain === "corridor") {
+      const arms = corridorSides(sides(cell));
+      floors.push({ ...at(cell, p0, p0, PASSAGE, PASSAGE), walled });
+      if (arms.has("n")) floors.push({ ...at(cell, p0, 0, PASSAGE, p0), walled });
+      if (arms.has("s")) floors.push({ ...at(cell, p0, half + PASSAGE / 2, PASSAGE, p0), walled });
+      if (arms.has("w")) floors.push({ ...at(cell, 0, p0, p0, PASSAGE), walled });
+      if (arms.has("e")) floors.push({ ...at(cell, half + PASSAGE / 2, p0, p0, PASSAGE), walled });
+    } else {
+      const inset = INSET[cell.size];
+      floors.push({ ...at(cell, inset, inset, BLOCK - 2 * inset, BLOCK - 2 * inset), walled });
+    }
+  }
+
+  // The ways between places: each pair once (as the engine gives them), and each way off into the unknown.
+  for (const { from, to, locked } of map.links) {
+    const side = sideOf(from, to);
+    const a = cells.get(key(from));
+    if (!side || !a) continue;
+    const b = cells.get(key(to));
+    const step = STEP[side];
+    const startAt = reach(a, side);
+    const endAt = b ? BLOCK - reach(b, OPPOSITE[side]) : half + 1;
+    // Between two places standing on the same open ground, the way is across it.
+    const shared = b && groundOf.get(key(a.position)) === groundOf.get(key(b.position)) ? groundOf.get(key(a.position)) : undefined;
+    const terrain: Terrain = shared ?? (b ? between(a.terrain, b.terrain) : isOpen(a.terrain) ? a.terrain : between(a.terrain, a.terrain));
+    // From a's centre, `startAt` to `endAt` squares along the way, PASSAGE wide.
+    const along = (d: number) => half + d;
+    if (endAt > startAt) {
+      const [lo, hi] = [along(startAt), along(endAt)];
+      const rect =
+        step.x !== 0
+          ? step.x > 0
+            ? at(a, lo, p0, hi - lo, PASSAGE, terrain)
+            : at(a, BLOCK - hi, p0, hi - lo, PASSAGE, terrain)
+          : step.y > 0
+          ? at(a, p0, lo, PASSAGE, hi - lo, terrain)
+          : at(a, p0, BLOCK - hi, PASSAGE, hi - lo, terrain);
+      // Open ground between a building and the open ground it stands on is already there, underfoot.
+      const building = b && isOpen(a.terrain) ? b : a;
+      if (groundOf.get(key(building.position)) !== terrain) floors.push({ ...rect, walled: !isOpen(terrain) });
+    }
+    // A door where the way goes through a wall: a room's or module's (a corridor runs into a room's door; caves have none).
+    const centre = { x: (from.x * BLOCK + half) * TILE, y: (from.y * BLOCK + half) * TILE };
+    const point = (d: number) => ({ x: centre.x + step.x * d * TILE, y: centre.y + step.y * d * TILE });
+    const across = step.x !== 0 ? "v" : "h";
+    const doorAt = (cell: MapCell, d: number) => {
+      const p = point(d);
+      doors.push({ ...p, across, width: PASSAGE * TILE, terrain: cell.terrain, ...(locked && { locked }) });
+    };
+    const hasDoor = (cell: MapCell) => !isOpen(cell.terrain) && cell.terrain !== "corridor" && cell.terrain !== "rock";
+    const doored = [hasDoor(a) && (doorAt(a, startAt), true), b && hasDoor(b) && (doorAt(b, endAt), true)].some(Boolean);
+    if (locked && !doored) {
+      // A lock with no door drawn for it (between corridors, caves or open ground): a padlock midway.
+      gates.push(point((startAt + endAt) / 2));
+    }
+    if (!b) unknowns.push(point(half + 1.5));
+  }
+
+  const places = map.cells.map((cell) => {
+    const centre = { x: (cell.position.x * BLOCK + half) * TILE, y: (cell.position.y * BLOCK + half) * TILE };
+    const top = isOpen(cell.terrain) || cell.terrain === "corridor" ? centre.y - TILE * 2.2 : centre.y - (half - INSET[cell.size]) * TILE;
+    return {
+      ...centre,
+      top,
+      label: cell.label,
+      here: cell.here,
+      terrain: cell.terrain,
+      people: cell.here ? ["@", ...cell.people.map((p) => p ?? "?")] : [],
+      items: cell.items,
+      stairs: cell.stairs,
+    };
+  });
+
+  const xs = map.cells.flatMap((c) => [c.position.x * BLOCK * TILE, (c.position.x + 1) * BLOCK * TILE]).concat(unknowns.map((u) => u.x));
+  const ys = map.cells.flatMap((c) => [c.position.y * BLOCK * TILE, (c.position.y + 1) * BLOCK * TILE]).concat(unknowns.map((u) => u.y));
+  const size = BLOCK * TILE;
+  const [minX, maxX, minY, maxY] = xs.length ? [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)] : [0, size, 0, size];
+  const here = places.find((p) => p.here) ?? { x: minX + size / 2, y: minY + size / 2 };
+  const x = window1d(minX, maxX, here.x, crop ? SHOWN.across * size : Infinity);
+  const y = window1d(minY, maxY, here.y, crop ? SHOWN.down * size : Infinity);
   return {
     viewBox: [x.from - MARGIN, y.from - MARGIN, x.size + 2 * MARGIN, y.size + 2 * MARGIN].join(" "),
-    box: BOX,
+    tile: TILE,
     ...(map.level !== 0 && { level: map.level < 0 ? `${-map.level} below ground` : `${map.level} up` }),
-    links,
+    grounds,
+    floors,
+    doors,
+    gates,
+    unknowns,
     places,
   };
+}
+
+/** A corridor's arms: to each side it has a way out of, and straight on through if it has only one (or none). */
+function corridorSides(ways: Set<Side>): Set<Side> {
+  if (ways.size === 0) return new Set(["w", "e"]);
+  if (ways.size === 1) {
+    const [only] = ways;
+    return new Set([only, OPPOSITE[only]]);
+  }
+  return ways;
+}
+
+/** What the passage between two places is: the open ground if either is open, else rock, metal or a corridor. */
+function between(a: Terrain, b: Terrain): Terrain {
+  if (isOpen(b)) return b;
+  if (isOpen(a)) return a;
+  if (a === "rock" || b === "rock") return "rock";
+  if (a === "metal" && b === "metal") return "metal";
+  if ((a === "metal" || b === "metal") && (a === "corridor" || b === "corridor")) return "metal";
+  return "corridor";
 }
 
 /** All of [min, max] if it's no wider than `size`; otherwise `size` of it, centred on `centre` but kept inside. */
@@ -157,9 +349,13 @@ export function pageOf(view: GameView): PageView {
         ...(p.talking && { talking: true }),
         ...(p.speaking && { speaking: true }),
       })),
+      ...(player.avatar && {
+        avatar: { ...url(player.avatar.image), ...(player.avatar.drawing && !player.avatar.image && { drawing: true }), appearance: character.appearance ?? "" },
+      }),
       character: {
         name: character.name,
         pronouns: character.pronouns,
+        ...(character.appearance && { appearance: character.appearance }),
         hp: character.hp,
         maxHp: character.maxHp,
         level: character.level,
@@ -180,6 +376,7 @@ export function pageOf(view: GameView): PageView {
       time: { day: `Day ${status.time.day} · ${status.time.phase}`, clock: clock(status.time.minutes) },
       inventory: character.inventory,
       quests: player.quests.map((q) => ({ title: q.title, done: q.status === "completed" })),
+      ...(player.ending && { ending: { title: player.ending.title, outcome: player.ending.outcome, text: player.ending.text } }),
       map: mapShapes(player.map),
       fullMap: mapShapes(player.map, false),
       ...(view.minds && { minds: mindsShapes(view.minds, character.name, player.place, url) }),

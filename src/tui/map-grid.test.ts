@@ -5,8 +5,8 @@ import { cellsAcross, renderMap } from "./map-grid.js";
 
 const text = (view: Omit<MapView, "level">, cols = 3, rows = 2) => renderMap({ level: 0, ...view }, cols, rows).map((row) => row.map((g) => g.ch).join(""));
 
-const square = { id: "square", label: "Square", position: { x: 0, y: 0, z: 0 }, here: true, people: ["P", undefined], items: 1, stairs: { up: false, down: false } };
-const inn = { id: "inn", label: "Inn", position: { x: 0, y: -1, z: 0 }, here: false, people: [], items: 0, stairs: { up: false, down: true } };
+const square = { id: "square", label: "Square", position: { x: 0, y: 0, z: 0 }, here: true, people: ["P", undefined], items: 1, stairs: { up: false, down: false }, terrain: "street" as const, size: "large" as const };
+const inn = { id: "inn", label: "Inn", position: { x: 0, y: -1, z: 0 }, here: false, people: [], items: 0, stairs: { up: false, down: true }, terrain: "room" as const, size: "medium" as const };
 
 test("draws each visited place as a box with its label, who's there and what's lying about", () => {
   const rows = text({ cells: [square], links: [] });

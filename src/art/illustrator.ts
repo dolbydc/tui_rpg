@@ -13,17 +13,27 @@ import type { Painter, Shape } from "./comfy.js";
 /** For campaigns that don't say how their pictures should look (`art_style` in world.md). */
 const DEFAULT_STYLE = "atmospheric digital concept art, cinematic lighting, rich detail";
 
-/** What a picture is of: a place, or a person (an NPC). */
-export interface Subject {
-  kind: "place" | "person";
-  id: string;
+/**
+ * What a picture is of: a place, a person (an NPC), or the player's own character (their avatar), drawn from how
+ * the player said they look: `id` is the description's hash, so a new description is a new picture.
+ */
+export type Subject = { kind: "place" | "person"; id: string } | { kind: "player"; id: string; pronouns: string; appearance: string };
+
+/** The player's portrait, if they've said how their character looks. */
+export function avatarOf(character: { pronouns: string; appearance?: string }): Subject | undefined {
+  if (!character.appearance) return undefined;
+  const id = createHash("sha256").update(`${character.pronouns}\n${character.appearance}`).digest("hex").slice(0, 16);
+  return { kind: "player", id, pronouns: character.pronouns, appearance: character.appearance };
 }
 
 export interface IllustratorOptions {
   painter: Painter;
   /** Writes the image model's prompt from what's to be drawn. */
   llm: LlmProvider;
-  /** Where pictures are kept: <dir>/<campaign>/<location>.png, and <dir>/<campaign>/people/<npc>.png. */
+  /**
+   * Where pictures are kept: <dir>/<campaign>/<location>.png, <dir>/<campaign>/people/<npc>.png and the player's
+   * own at <dir>/<campaign>/players/<hash>.png (in each campaign's style).
+   */
   dir: string;
   /** A picture is ready. */
   onReady?: (campaignId: string, subject: Subject, file: string) => void;
@@ -48,7 +58,8 @@ export class Illustrator {
 
   /** Where a picture is kept. */
   file(campaignId: string, { kind, id }: Subject): string {
-    return kind === "place" ? path.join(this.options.dir, campaignId, `${id}.png`) : path.join(this.options.dir, campaignId, "people", `${id}.png`);
+    if (kind === "place") return path.join(this.options.dir, campaignId, `${id}.png`);
+    return path.join(this.options.dir, campaignId, kind === "person" ? "people" : "players", `${id}.png`);
   }
 
   /** The picture, if it's been drawn (nothing more). */
@@ -61,7 +72,7 @@ export class Illustrator {
   picture(campaignId: string, world: WorldDefinition, subject: Subject): string | undefined {
     const file = this.file(campaignId, subject);
     if (existsSync(file)) return file;
-    const known = subject.kind === "place" ? world.locations.has(subject.id) : world.npcs.has(subject.id);
+    const known = subject.kind === "place" ? world.locations.has(subject.id) : subject.kind === "person" ? world.npcs.has(subject.id) : true;
     if (!known || this.failed || this.stopped.signal.aborted || this.drawing === file) return undefined;
     this.queue.delete(file); // to the back: the latest asked for is drawn first
     this.queue.set(file, { campaignId, world, subject });
@@ -81,7 +92,7 @@ export class Illustrator {
     this.queue.clear();
   }
 
-  /** Next to draw: the place asked for most recently, then the person; where the player is matters most. */
+  /** Next to draw: the place asked for most recently, then the people (the player's own portrait among them); where the player is matters most. */
   private next(): [string, Job] {
     const waiting = [...this.queue];
     return waiting.findLast(([, job]) => job.subject.kind === "place") ?? waiting.at(-1)!;
@@ -116,8 +127,8 @@ export class Illustrator {
     const [prompt, shape]: [string, Shape] =
       subject.kind === "place"
         ? [await imagePrompt(this.options.llm, world, world.locations.get(subject.id)!, signal), "landscape"]
-        : [await portraitPrompt(this.options.llm, world, world.npcs.get(subject.id)!, signal), "portrait"];
-    const key = subject.kind === "place" ? `${campaignId}/${subject.id}` : `${campaignId}/people/${subject.id}`;
+        : [await portraitPrompt(this.options.llm, world, subject.kind === "player" ? subject : world.npcs.get(subject.id)!, signal), "portrait"];
+    const key = subject.kind === "place" ? `${campaignId}/${subject.id}` : `${campaignId}/${subject.kind === "person" ? "people" : "players"}/${subject.id}`;
     const png = await this.options.painter.draw(prompt, seedOf(key), { signal, shape });
     signal.throwIfAborted(); // closed while it was drawn: nothing is written after that
     await mkdir(path.dirname(file), { recursive: true });
@@ -146,17 +157,21 @@ export function imagePrompt(llm: LlmProvider, world: WorldDefinition, location: 
         : "The prompt is one paragraph of 60-110 words in plain visual language: the setting; what is in the foreground, " +
           "middle and background; the light sources and their colour; the time of day and the weather; the mood. ") +
       "Describe only what can be seen there. No people or creatures, no names, no story, no text, signs or lettering.",
-    `The place: ${location.name}\n${location.description}`,
-    `${location.name}. ${location.description}`,
+    `The place: ${location.name}\n${anonymous(location.description)}${location.art ? `\nThe picture must show, whatever else is left out: ${location.art}` : ""}`,
+    `${location.name}. ${anonymous(location.description)}`,
     signal,
+    // The campaign's own notes go in as written, and first, where the image model weighs them most: a prompt
+    // writer can't be trusted not to drop them (in simple detail it's told to leave small things out).
+    location.art,
   );
 }
 
 /**
- * The image model's prompt for a portrait of someone, from how they look to someone who doesn't know them. Their
- * persona, knowledge and name never go in, so nothing they keep to themselves can show in the picture.
+ * The image model's prompt for a portrait of someone, an NPC or the player's character, from how they look to
+ * someone who doesn't know them. An NPC's persona, knowledge and name never go in, so nothing they keep to
+ * themselves can show in the picture.
  */
-export function portraitPrompt(llm: LlmProvider, world: WorldDefinition, npc: NpcDef, signal?: AbortSignal): Promise<string> {
+export function portraitPrompt(llm: LlmProvider, world: WorldDefinition, npc: Pick<NpcDef, "pronouns" | "appearance">, signal?: AbortSignal): Promise<string> {
   return writePrompt(
     llm,
     world,
@@ -184,6 +199,7 @@ async function writePrompt(
   subject: string,
   fallback: string,
   signal?: AbortSignal,
+  notes?: string,
 ): Promise<string> {
   const reply = await llm.complete({
     json: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"] },
@@ -202,7 +218,13 @@ async function writePrompt(
     // fall back to what was given
   }
   if (prompt.split(/\s+/).length < 12) prompt = fallback;
-  return `${prompt.replace(/[.\s]+$/, "")}. ${world.artStyle ?? DEFAULT_STYLE}`;
+  const style = world.artStyle ?? DEFAULT_STYLE;
+  return [notes, prompt, style].filter(Boolean).map((part) => part!.replace(/[.\s]+$/, "")).join(". ") + (style.endsWith(".") ? "." : "");
+}
+
+/** A description without its name placeholders: a place is drawn once, whoever's playing. */
+function anonymous(text: string): string {
+  return text.replace(/\{(name|surname)\}/gi, "someone");
 }
 
 /** The same seed for the same picture every time, so redrawing it gives the same picture. */

@@ -1,9 +1,18 @@
 import type { CompletionRequest, LlmProvider } from "./provider.js";
 
+/**
+ * The context window asked for, in tokens. Ollama's own default (4096) is smaller than an NPC's dialogue prompt,
+ * and what doesn't fit is silently dropped: the NPC loses who they are and what was just said, and repeats
+ * themselves, or their reply is cut off mid-sentence.
+ */
+export const DEFAULT_CONTEXT = 16384;
+
 export interface OllamaOptions {
   baseUrl: string;
   model: string;
   timeoutMs?: number;
+  /** The context window (num_ctx), in tokens; every request asks for the same, so the model isn't reloaded. */
+  contextTokens?: number;
 }
 
 /** Chat completions from a local Ollama server (https://github.com/ollama/ollama/blob/main/docs/api.md). */
@@ -26,7 +35,7 @@ export class OllamaProvider implements LlmProvider {
         think: false,
         // Ollama takes "json" for any object, or a JSON schema for structured output.
         format: json === true ? "json" : json || undefined,
-        options: temperature === undefined ? undefined : { temperature },
+        options: { num_ctx: this.options.contextTokens ?? DEFAULT_CONTEXT, ...(temperature !== undefined && { temperature }) },
       },
       signal,
     );
@@ -35,7 +44,7 @@ export class OllamaProvider implements LlmProvider {
 
   /** A request with no prompt just loads the model; a cold load of a large model can take minutes. */
   async warmUp(): Promise<void> {
-    await this.post("/api/generate", {});
+    await this.post("/api/generate", { options: { num_ctx: this.options.contextTokens ?? DEFAULT_CONTEXT } });
   }
 
   private async post<T>(endpoint: string, payload: object, signal?: AbortSignal): Promise<T> {

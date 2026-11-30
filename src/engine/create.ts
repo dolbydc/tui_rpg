@@ -14,12 +14,12 @@ import type { CampaignStore } from "../storage/store.js";
 import { LocalGame } from "./local.js";
 
 export type EngineConfig = Pick<Config, "contentDir" | "storage" | "sqliteFile" | "llm" | "ollamaUrl" | "ollamaModel"> &
-  Partial<Pick<Config, "comfyUrl" | "comfyModel" | "artDir" | "npcAgents" | "cutoutModel">>;
+  Partial<Pick<Config, "comfyUrl" | "comfyModel" | "artDir" | "npcAgents" | "npcDecisions" | "cutoutModel" | "ollamaContext">>;
 
 function createProvider(config: EngineConfig): LlmProvider {
   return config.llm === "mock"
     ? new MockProvider()
-    : new OllamaProvider({ baseUrl: config.ollamaUrl, model: config.ollamaModel });
+    : new OllamaProvider({ baseUrl: config.ollamaUrl, model: config.ollamaModel, ...(config.ollamaContext && { contextTokens: config.ollamaContext }) });
 }
 
 function createStore(config: EngineConfig): CampaignStore {
@@ -53,6 +53,7 @@ export async function createGame(config: EngineConfig, { pictures = false, paint
   // What the minds are up to goes to the frontend as events (`game` is there by the time anything happens).
   const library = await CampaignLibrary.load(config.contentDir, store, llm, {
     npcAgents,
+    ...(config.npcDecisions !== undefined && { npcDecisions: config.npcDecisions }),
     ...(minds && { onActivity: (activity: Activity) => game.emit({ kind: "activity", activity }) }),
   });
   painter ??= config.comfyUrl ? new ComfyPainter({ url: config.comfyUrl, model: config.comfyModel }) : undefined;

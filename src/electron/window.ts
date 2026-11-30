@@ -2,6 +2,7 @@
 // Node, not Electron). The page shows the picture of the place across the top, the story below it (the
 // terminal UI, without its sidebar, run here and drawn by xterm.js), and panels for the map, character,
 // inventory, quests and who's here down the side, drawn from the game's view (page.ts).
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, screen } from "electron";
 import { loadConfig } from "../config.js";
@@ -10,6 +11,7 @@ import { spawnEngine } from "../engine/spawn.js";
 import { runTui } from "../tui/run.js";
 import { RemoteTerminal } from "../tui/terminal.js";
 import { createAudio } from "../voice/audio.js";
+import { PageMusic } from "./music.js";
 import { pageOf, watchViews } from "./page.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -33,7 +35,13 @@ async function main() {
     title: "TUI RPG",
     // Without one, the window system shows its own (a penguin, under WSLg).
     icon: ICON,
-    webPreferences: { preload: path.join(import.meta.dirname, "preload.cjs"), contextIsolation: true, sandbox: true },
+    webPreferences: {
+      preload: path.join(import.meta.dirname, "preload.cjs"),
+      contextIsolation: true,
+      sandbox: true,
+      // The mood music starts as the game does, before anything's been clicked.
+      autoplayPolicy: "no-user-gesture-required",
+    },
   });
   window.setMenuBarVisibility(false);
 
@@ -79,7 +87,15 @@ async function main() {
     event.sender.send("view", page);
     event.sender.send("minds:history", history);
   });
-  const audio = createAudio(config);
+  // The page plays the music (cross-fading as the player moves), not this system's players.
+  const music = new PageMusic((state) => send("music", state), { enabled: config.music === "on", volume: config.musicVolume });
+  const audio = createAudio(config, music);
+  // The page decodes the track itself, to loop it without a gap; it may read only what it's been told to play.
+  ipcMain.handle("music:read", async (_event, url: string) => {
+    const file = music.file;
+    if (!file || url !== music.state.url) throw new Error("That isn't the music playing");
+    return new Uint8Array(await readFile(file));
+  });
 
   let tui: ReturnType<typeof runTui> | undefined;
   ipcMain.on("tty:ready", (_event, columns: number, rows: number) => {
@@ -87,6 +103,7 @@ async function main() {
     // A reloaded page gets the game as it is, drawn afresh.
     if (tui) {
       send("view", page);
+      send("music", music.state);
       return void terminal.stdout.emit("resize");
     }
     tui = runTui(game, audio, { stdin: terminal.stdin, stdout: terminal.stdout, sidebar: false });

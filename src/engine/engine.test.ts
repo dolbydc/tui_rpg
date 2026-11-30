@@ -18,7 +18,7 @@ async function play(game: Game, campaignId = "hollow-lantern") {
   const opened = await game.open(campaignId, "continue");
   assert.equal(opened.resumed, false, "nothing saved yet: a new character");
   assert.equal(opened.view.player, undefined, "no game until the character is made");
-  for (const answer of ["Ash", "they", "3 3 2 2"]) await game.submit(answer);
+  for (const answer of ["Ash", "they", "skip", "3 3 2 2"]) await game.submit(answer);
   return game.submit("yes");
 }
 
@@ -27,7 +27,7 @@ test("the library lists every campaign; a game's view shows what the player know
   const { campaigns, saves } = await game.library();
   assert.deepEqual(
     campaigns.map((c) => c.id),
-    ["hollow-lantern", "those-dark-places"],
+    ["mars-awakening", "hollow-lantern", "those-dark-places"],
   );
   assert.deepEqual(saves, []);
 
@@ -62,7 +62,7 @@ test("a game served over a pair of streams plays the same as one in this process
   const served = serve(engine(), toEngine, fromEngine);
   const remote = new RemoteGame(fromEngine, toEngine);
 
-  assert.equal((await remote.library()).campaigns.length, 2);
+  assert.equal((await remote.library()).campaigns.length, 3);
   await assert.rejects(remote.open("nowhere", "new"), /No campaign "nowhere"/);
   const begun = await play(remote);
   assert.equal(begun.reset, true);

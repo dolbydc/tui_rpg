@@ -2,6 +2,7 @@ import { access, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { layoutMap, MAP_LABEL, mapLabel } from "./map.js";
+import { AREA_SIZES, TERRAINS } from "../domain/types.js";
 import { parseClock } from "./time.js";
 import type {
   Character,
@@ -9,8 +10,10 @@ import type {
   GridPosition,
   HiddenItemDef,
   Discretion,
+  EndingDef,
   KnowledgeDef,
   LocationDef,
+  LockDef,
   NpcDef,
   QuestCondition,
   QuestDef,
@@ -21,11 +24,12 @@ import type {
 
 /**
  * Loads a campaign directory:
- *   world.md            title, starting state (incl. start_time), music, art_style, quests with their definition of done and reward
+ *   world.md            title, starting state (incl. start_time), music, art_style, quests with their definition of done and reward,
+ *                       endings (how it's won or lost)
  *                       (frontmatter) and intro (body)
  *   rules.md            narrator tone and rules (body)
- *   locations/<id>.md   name, label and map position (optional), exits, items, hidden_items, arrival_check, music,
- *                       image (frontmatter) and description (body)
+ *   locations/<id>.md   name, label and map position (optional), exits, locks, carries, items, hidden_items, arrival_check,
+ *                       music, image, art, terrain and size (frontmatter) and description (body)
  *   npcs/<id>.md        name, epithet, appearance, pronouns, voice, speech, image, location, routine, perception,
  *                       discretion, goals, knowledge, trusts (frontmatter) and persona (body)
  * Music and images are files' paths, from the campaign directory; a location's `music: none` is silence.
@@ -53,7 +57,12 @@ export async function loadWorld(dir: string): Promise<WorldDefinition> {
       hiddenItems: hiddenItems(doc.data.hidden_items ?? [], file),
       ...(doc.data.arrival_check === undefined ? {} : { enterCheck: checkRequest(doc.data.arrival_check, file) }),
       ...(doc.data.music === undefined ? {} : { music: await music(doc.data, dir, file) }),
+      ...(doc.data.carries === undefined ? {} : { carries: strList(doc.data.carries, "carries", file) }),
+      ...(doc.data.locks === undefined ? {} : { locks: locks(doc.data.locks, file) }),
       ...(doc.data.image === undefined ? {} : { image: await asset(doc.data, "image", dir, file) }),
+      ...(doc.data.art === undefined ? {} : { art: str(doc.data, "art", file).trim() }),
+      ...(doc.data.terrain === undefined ? {} : { terrain: oneOf(str(doc.data, "terrain", file).toLowerCase(), TERRAINS, "terrain", file) }),
+      ...(doc.data.size === undefined ? {} : { size: oneOf(str(doc.data, "size", file).toLowerCase(), AREA_SIZES, "size", file) }),
     });
   }
 
@@ -102,10 +111,13 @@ export async function loadWorld(dir: string): Promise<WorldDefinition> {
         description,
         status: starts.length ? "pending" : "active",
       })),
+      knownNpcs: knownNpcs(world.data.known_npcs, [...npcs.keys()], worldFile),
+      knownTo: knownNpcs(world.data.known_to_npcs, [...npcs.keys()], worldFile, "known_to_npcs"),
     },
     locations,
     npcs,
     quests: new Map(questDefs.map((q) => [q.id, q])),
+    endings: endings(world.data.endings ?? [], worldFile),
   };
   validate(definition);
   const layout = layoutMap(
@@ -174,17 +186,54 @@ function validate(world: WorldDefinition): void {
       }
     }
   }
-  for (const quest of world.quests.values()) {
-    for (const condition of [...quest.starts, ...quest.done]) {
-      const what = `Quest ${quest.id}: "${condition.kind}"`;
-      if (condition.kind === "at" || condition.kind === "visited") known(condition.locationId, what);
-      if ((condition.kind === "gave" || condition.kind === "knows") && !world.npcs.has(condition.npcId)) {
-        throw new Error(`${what} refers to unknown NPC "${condition.npcId}"`);
+  for (const location of world.locations.values()) {
+    for (const [exit, lock] of Object.entries(location.locks ?? {})) {
+      const target = location.exits[exit];
+      if (!target) throw new Error(`${location.id}: "locks" names "${exit}", which isn't one of its exits`);
+      const back = Object.entries(world.locations.get(target)?.exits ?? {}).find(([, to]) => to === location.id)?.[0];
+      if (back && world.locations.get(target)?.locks?.[back]) {
+        throw new Error(`${location.id} and ${target} both lock the door between them: one lock, on one side`);
       }
-      if (condition.kind === "completed" && !world.quests.has(condition.questId)) {
-        throw new Error(`${what} refers to unknown quest "${condition.questId}"`);
+      for (const id of lock.holders) {
+        if (!world.npcs.has(id)) throw new Error(`${location.id}: the lock on "${exit}" is held by unknown NPC "${id}"`);
+      }
+      if (lock.check && !stats.includes(lock.check.stat)) {
+        throw new Error(`${location.id}: the lock on "${exit}" has check stat "${lock.check.stat}", which isn't one of ${stats.join(", ")}`);
       }
     }
+    for (const exit of location.carries ?? []) {
+      if (!(exit in location.exits)) throw new Error(`${location.id}: "carries" names "${exit}", which isn't one of its exits`);
+    }
+  }
+  const check = (condition: QuestCondition, owner: string): void => {
+    const what = `${owner}: "${condition.kind}"`;
+    switch (condition.kind) {
+      case "at":
+      case "visited":
+        return known(condition.locationId, what);
+      case "npc_at":
+        known(condition.locationId, what);
+      // falls through: it names an NPC too
+      case "gave":
+      case "knows":
+      case "with":
+        if (!world.npcs.has(condition.npcId)) throw new Error(`${what} refers to unknown NPC "${condition.npcId}"`);
+        return;
+      case "completed":
+        if (!world.quests.has(condition.questId)) throw new Error(`${what} refers to unknown quest "${condition.questId}"`);
+        return;
+      case "not":
+        return check(condition.condition, owner);
+      case "any":
+      case "at_least":
+        return condition.conditions.forEach((c) => check(c, owner));
+    }
+  };
+  for (const quest of world.quests.values()) {
+    for (const condition of [...quest.starts, ...quest.done]) check(condition, `Quest ${quest.id}`);
+  }
+  for (const ending of world.endings) {
+    for (const condition of ending.when) check(condition, `Ending ${ending.id}`);
   }
 }
 
@@ -282,13 +331,84 @@ function quests(value: unknown, file: string): QuestDef[] {
 }
 
 /**
- * One condition of a quest's definition of done, written as a single-key mapping:
+ * `known_npcs`: who the player knows by name from the start: `all`, or a list of NPC ids. Without it, nobody:
+ * the player is a stranger and learns names as they go. `known_to_npcs` is the other way round: the NPCs who know
+ * the player's name from the start (their crewmates), in the same form.
+ */
+function knownNpcs(value: unknown, ids: string[], file: string, key = "known_npcs"): string[] {
+  if (value === undefined) return [];
+  if (value === "all") return ids;
+  const listed = strList(value, key, file);
+  for (const id of listed) if (!ids.includes(id)) throw new Error(`${file}: "${key}" names unknown NPC "${id}"`);
+  return listed;
+}
+
+/**
+ * `locks`, by exit: each {describe (what it is, in the world's style), locked (true by default), key (the item
+ * that works it), check: {stat, why} (forcing it without the key), holders: [NPCs who can open it]}.
+ */
+function locks(value: unknown, file: string): Record<string, LockDef> {
+  if (!isRecord(value)) throw new Error(`${file}: "locks" must be a mapping of exits to locks`);
+  return Object.fromEntries(
+    Object.entries(value).map(([exit, lock]): [string, LockDef] => {
+      const where = `${file}, lock on "${exit}"`;
+      if (!isRecord(lock)) throw new Error(`${where}: must be a mapping like {describe: an old iron lock, key: iron key}`);
+      if (lock.locked !== undefined && typeof lock.locked !== "boolean") throw new Error(`${where}: "locked" must be true or false`);
+      return [
+        exit,
+        {
+          describe: str(lock, "describe", where),
+          locked: lock.locked ?? true,
+          ...(lock.key === undefined ? {} : { key: str(lock, "key", where) }),
+          ...(lock.check === undefined ? {} : { check: checkRequest(lock.check, where, "check") }),
+          holders: strList(lock.holders ?? [], "holders", where),
+        },
+      ];
+    }),
+  );
+}
+
+/**
+ * `endings`: each {id, title, outcome: victory | defeat, text (the epilogue), when: [conditions]}, tried in
+ * order after every action.
+ */
+function endings(value: unknown, file: string): EndingDef[] {
+  if (!Array.isArray(value)) throw new Error(`${file}: "endings" must be a list`);
+  const seen = new Set<string>();
+  return value.map((ending: unknown) => {
+    if (!isRecord(ending)) throw new Error(`${file}: each ending must be a mapping`);
+    const id = str(ending, "id", file);
+    const where = `${file}, ending ${id}`;
+    if (seen.has(id)) throw new Error(`${where}: there's another ending called "${id}"`);
+    seen.add(id);
+    if (!Array.isArray(ending.when) || !ending.when.length) {
+      throw new Error(`${where}: "when" must list the conditions that end the campaign this way`);
+    }
+    return {
+      id,
+      title: str(ending, "title", where),
+      outcome: oneOf(ending.outcome, ["victory", "defeat"] as const, "outcome", where),
+      text: str(ending, "text", where).trim(),
+      when: ending.when.map((c: unknown) => condition(c, where)),
+    };
+  });
+}
+
+/**
+ * One condition of a quest's definition of done (or of an ending), written as a single-key mapping:
  *   have: <item>                      the player is carrying it
  *   gave: {item: <item>, to: <npc>}   the player has given it to that NPC
  *   at: <location>                    the player is there
  *   visited: <location>               the player has been there
  *   knows: <npc>                      the player has learned that NPC's name
  *   completed: <quest>                that quest is done (for quests that start after another)
+ *   with: <npc>                       that NPC is where the player is (with them, or just there)
+ *   npc_at: {npc: <npc>, at: <location>}   that NPC is there
+ *   present: <item>                   the item is where the player is: carried, lying there or hidden there
+ *   after: "day 2 06:00"              it's that time or later (day 1 is the first)
+ *   not: <condition>                  the condition doesn't hold
+ *   any: [<conditions>]               at least one of them holds
+ *   at_least: {count: 3, of: [<conditions>]}   that many of them hold
  */
 function condition(value: unknown, where: string): QuestCondition {
   const entries = isRecord(value) ? Object.entries(value) : [];
@@ -308,12 +428,40 @@ function condition(value: unknown, where: string): QuestCondition {
       return { kind, npcId: text(arg, kind) };
     case "completed":
       return { kind, questId: text(arg, kind) };
+    case "with":
+      return { kind, npcId: text(arg, kind) };
+    case "present":
+      return { kind, item: text(arg, kind) };
+    case "npc_at": {
+      if (!isRecord(arg)) throw new Error(`${where}: "npc_at" must be a mapping like {npc: marta, at: inn}`);
+      return { kind, npcId: text(arg.npc, "npc_at.npc"), locationId: text(arg.at, "npc_at.at") };
+    }
+    case "after": {
+      const match = typeof arg === "string" ? /^day\s+(\d+)\s+(\S+)$/i.exec(arg.trim()) : null;
+      const minutes = match ? parseClock(match[2]) : undefined;
+      if (!match || minutes === undefined || Number(match[1]) < 1) {
+        throw new Error(`${where}: "after" must be a day and time like "day 2 06:00"`);
+      }
+      return { kind, day: Number(match[1]), minutes };
+    }
+    case "not":
+      return { kind, condition: condition(arg, where) };
+    case "any": {
+      if (!Array.isArray(arg) || !arg.length) throw new Error(`${where}: "any" must list conditions`);
+      return { kind, conditions: arg.map((c: unknown) => condition(c, where)) };
+    }
+    case "at_least": {
+      if (!isRecord(arg) || !Array.isArray(arg.of) || !arg.of.length || typeof arg.count !== "number") {
+        throw new Error(`${where}: "at_least" must be a mapping like {count: 2, of: [conditions]}`);
+      }
+      return { kind, count: arg.count, conditions: arg.of.map((c: unknown) => condition(c, where)) };
+    }
     case "gave": {
       if (!isRecord(arg)) throw new Error(`${where}: "gave" must be a mapping like {item: iron key, to: marta}`);
       return { kind, item: text(arg.item, "gave.item"), npcId: text(arg.to, "gave.to") };
     }
     default:
-      throw new Error(`${where}: unknown condition "${kind}" (have, gave, at, visited, knows, completed)`);
+      throw new Error(`${where}: unknown condition "${kind}" (have, gave, at, visited, knows, completed, with, npc_at, present, after, not, any, at_least)`);
   }
 }
 

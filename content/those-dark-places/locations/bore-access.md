@@ -1,5 +1,7 @@
 ---
 name: Bore 4 Access
+terrain: rock
+size: medium
 label: Access
 exits:
   west: ore-processing

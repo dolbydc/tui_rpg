@@ -74,7 +74,10 @@ export function observe(world: WorldEngine, turn: WitnessedTurn): NpcMemory[] {
             noted(npc, "witnessed", `The stranger left ${from.name}.`);
           }
         }
-        for (const npc of world.npcsAt(destination.id, after)) {
+        // Where the journey ends, whoever is there when the player arrives; somewhere passed through on the way,
+        // whoever was there as they set off (a journey of several places takes several turns).
+        const there = destination.id === after.locationId ? after : before;
+        for (const npc of world.npcsAt(destination.id, there)) {
           if (npc.perception >= NOTICE.presence && !leaving.includes(npc) && !along.has(npc.id)) {
             noted(npc, "witnessed", `The stranger arrived at ${destination.name} from ${from.name}.`);
           }
@@ -151,7 +154,7 @@ export function observe(world: WorldEngine, turn: WitnessedTurn): NpcMemory[] {
     // Saying their own name introduces the player to whoever hears it.
     if (wordIn(`${input} ${said}`, name)) {
       for (const npc of [addressed, ...hearers]) {
-        if (knowsPlayerName(npc.id, known)) continue;
+        if (knowsPlayerName(npc.id, known, world.world.start.knownTo)) continue;
         memories.push(
           newMemory(npc, {
             turn: before.turn,

@@ -14,6 +14,8 @@ import { applyExchange, canShare, findExchange, shareable } from "./sharing.js";
 // Marta Vell (perception 4, guarded, trusts Pell) is always at the inn.
 async function setup() {
   const world = new WorldEngine(await loadWorld(DEFAULT_CAMPAIGN_DIR));
+  // The cellar's lock is tested on its own (locks.test.ts); here the cellar is open, as it used to be.
+  delete world.location("hollow-lantern-inn").locks;
   return { world, pell: world.npc("old-pell"), marta: world.npc("marta") };
 }
 
@@ -166,8 +168,8 @@ test("walking away ends the conversation at once", async () => {
   state = play(world, state, { kind: "talk", npc: "old man", message: "Hm." }).after;
   state = play(world, state, { kind: "move", direction: "east" }).after;
   assert.equal(state.conversation, undefined);
-  // The conversation was over before the turn ended, so he keeps to his routine: off to the inn on turn 3.
-  state = play(world, state, { kind: "wait" }).after;
+  // Leaving ended the turn, and the conversation was over before it did, so he keeps to his routine: off to the
+  // inn as turn 3 begins.
   assert.equal(state.turn, 3);
   assert.equal(world.npcLocation(world.npc("old-pell"), state), "hollow-lantern-inn");
 });

@@ -65,7 +65,7 @@ export function describeScene(scene: SceneView, { forModel = false } = {}): stri
   // The model must know the time, or it guesses (dusk the morning after a night's sleep).
   if (forModel) lines.push(`Time: ${describeTime(scene.time)}. Keep light, weather and what people say consistent with it.`);
   if (scene.exits.length) {
-    lines.push(`Exits: ${scene.exits.map((e) => `${e.direction} (${e.name})`).join(", ")}`);
+    lines.push(`Exits: ${scene.exits.map(exitLabel).join(", ")}`);
   }
   if (scene.npcs.length) {
     const people = scene.npcs.map((n) => {
@@ -122,8 +122,13 @@ export function describeRevisit(scene: SceneView): string {
     lines.push(`People here: ${people.join("; ")}`);
   }
   if (scene.items.length) lines.push(`You see: ${scene.items.join(", ")}`);
-  if (scene.exits.length) lines.push(`Exits: ${scene.exits.map((e) => `${e.direction} (${e.name})`).join(", ")}`);
+  if (scene.exits.length) lines.push(`Exits: ${scene.exits.map(exitLabel).join(", ")}`);
   return lines.join("\n");
+}
+
+/** "north (The Cellar)", or "north (The Cellar, locked: an old iron lock)". */
+function exitLabel(exit: SceneView["exits"][number]): string {
+  return `${exit.direction} (${exit.name}${exit.locked ? `, locked: ${exit.locked}` : ""})`;
 }
 
 /** "The player made their way from The Hollow Lantern by way of Brackenford Square to Edge of the Thornwood." */
@@ -149,6 +154,11 @@ export function describeOutcome(intent: Intent, resolution: Resolved, scene: Sce
   }
   if (event?.type === "item_dropped") {
     return [{ kind: "narration", text: `You put down ${withArticle(bareItem(event.item))}.` }];
+  }
+  if (intent.kind === "unlock" || intent.kind === "lock") {
+    const door = resolution.events.find((e) => e.type === "door");
+    if (!door) return [{ kind: "narration", text: "You work at the lock, but it won't give." }];
+    return [{ kind: "narration", text: `You ${intent.kind} the way ${intent.exit}.` }];
   }
   if (intent.kind === "wait") return [{ kind: "narration", text: "You wait a while." }];
   const moves = resolution.events.filter((e) => e.type === "moved");
@@ -193,6 +203,16 @@ export function describeEvents(events: WorldEvent[], scene: SceneView, npc?: Npc
         return `The player gave ${npc ? npcLabel(npc, scene.knownNpcs) : "someone"} ${withArticle(event.item)}; it is now theirs.`;
       case "joined":
         return `${capitalize(npc ? npcLabel(npc, scene.knownNpcs) : "Someone")} agrees to come along: from now on they go wherever the player goes.`;
+      case "door": {
+        const [where, exit] = [event.door.slice(0, event.door.lastIndexOf(":")), event.door.slice(event.door.lastIndexOf(":") + 1)];
+        const way = where === scene.location.id ? `the way ${exit}` : "the door";
+        return event.locked ? `The player locked ${way}; it's locked now.` : `The player got ${way} unlocked; it's open now.`;
+      }
+      case "carried": {
+        const who = scene.npcs.filter((n) => event.npcIds.includes(n.id)).map((n) => npcLabel(n, scene.knownNpcs));
+        const list = who.length > 1 ? `${who.slice(0, -1).join(", ")} and ${who.at(-1)}` : who[0];
+        return list ? `${capitalize(list)} came along too, and everything that was there.` : "Everything that was there came along too.";
+      }
       case "parted": {
         const who = capitalize(npc ? npcLabel(npc, scene.knownNpcs) : "Someone");
         return event.locationId === scene.location.id

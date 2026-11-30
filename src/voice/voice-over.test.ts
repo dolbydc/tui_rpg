@@ -5,7 +5,7 @@ import { castOf } from "../engine/local.js";
 import { loadWorld } from "../world/loader.js";
 import { LINE_PAUSE, sentences, trimSilence } from "./kokoro.js";
 import type { Speaker, Utterance } from "./speaker.js";
-import { VoiceOver, voiceScript } from "./voice-over.js";
+import { SET_APART_PAUSE, SET_APART_SPEED, VoiceOver, voiceScript } from "./voice-over.js";
 
 const world = castOf(await loadWorld(DEFAULT_CAMPAIGN_DIR));
 
@@ -32,6 +32,16 @@ test("a scene's heading, the place's name, is shown but not read out", () => {
   assert.deepEqual(voiceScript([{ kind: "narration", text: scene }, { kind: "narration", text: "**The Hollow Lantern**" }], world), [
     { text: "A muddy square ringed by crooked houses.\nExits: inn (The Hollow Lantern)", voice: "bm_george" },
   ]);
+});
+
+test("a sound the narrator sets apart in asterisks is said on its own, slower, never as an asterisk", () => {
+  assert.deepEqual(voiceScript([{ kind: "narration", text: "Nutrient lines tick overhead. *drip-drip* Then silence." }], world), [
+    { text: "Nutrient lines tick overhead.", voice: "bm_george" },
+    { text: "drip-drip", voice: "bm_george", speed: SET_APART_SPEED, pause: SET_APART_PAUSE },
+    { text: "Then silence.", voice: "bm_george" },
+  ]);
+  // Read a sentence at a time, it keeps its pace and its beat of quiet.
+  assert.deepEqual(sentences({ text: "drip-drip", voice: "v", speed: 0.75, pause: 0.5 }), [{ text: "drip-drip.", voice: "v", speed: 0.75, pause: 0.5 }]);
 });
 
 test("an NPC without a voice gets one to match their pronouns", () => {

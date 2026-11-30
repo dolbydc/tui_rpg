@@ -1,5 +1,7 @@
 ---
 name: Ore Processing
+terrain: metal
+size: large
 label: Ore Proc
 exits:
   up: concourse

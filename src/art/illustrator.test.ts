@@ -16,7 +16,7 @@ import { MockProvider } from "../llm/mock.js";
 import { loadWorld } from "../world/loader.js";
 import { ComfyPainter, type Painter } from "./comfy.js";
 import type { Cutter } from "./cutout.js";
-import { Illustrator, imagePrompt, portraitPrompt } from "./illustrator.js";
+import { avatarOf, Illustrator, imagePrompt, portraitPrompt } from "./illustrator.js";
 
 const world = await loadWorld(DEFAULT_CAMPAIGN_DIR);
 const place = (id: string) => ({ kind: "place" as const, id });
@@ -69,6 +69,14 @@ test("the image prompt is the model's description of what's there, in the campai
   assert.match(asked, /Brackenford Square/);
   assert.match(asked, /mossy-roofed well/);
   assert.match(llm.requests[0].messages[0].content, /No people or creatures/);
+});
+
+test("a place's own art notes go into its picture's prompt as written, first", async () => {
+  const llm = new MockProvider(() => JSON.stringify({ prompt: PROMPT }));
+  const square = { ...world.locations.get("village-square")!, art: "a ground-based habitat module, square-cornered doors" };
+  const prompt = await imagePrompt(llm, world, square);
+  assert.equal(prompt, `a ground-based habitat module, square-cornered doors. ${PROMPT}. ${world.artStyle}`);
+  assert.match(llm.requests[0].messages.at(-1)!.content, /The picture must show, whatever else is left out: a ground-based habitat module/);
 });
 
 test("a portrait is drawn from how someone looks, never from their persona, knowledge or name", async () => {
@@ -259,7 +267,7 @@ test("arriving somewhere draws it and who's there, and the frontend hears when e
     game.subscribe((e) => events.push(e));
 
     await game.open("hollow-lantern", "new");
-    for (const answer of ["Ash", "they", "3 3 2 2"]) await game.submit(answer);
+    for (const answer of ["Ash", "they", "skip", "3 3 2 2"]) await game.submit(answer);
     const begun = await game.submit("yes");
     assert.equal(begun.view.player?.place.image, undefined, "not drawn yet");
     assert.equal(begun.view.player?.place.drawing, true, "but on its way");
@@ -292,7 +300,7 @@ test("when pictures can't be drawn, the player is told, and the place stops wait
     const events: GameEvent[] = [];
     game.subscribe((e) => events.push(e));
     await game.open("hollow-lantern", "new");
-    for (const answer of ["Ash", "they", "3 3 2 2", "yes"]) await game.submit(answer);
+    for (const answer of ["Ash", "they", "skip", "3 3 2 2", "yes"]) await game.submit(answer);
     await waitFor(() => events.length === 2);
     assert.deepEqual(events[0], { kind: "notice", text: "Pictures are off: couldn't reach ComfyUI at http://localhost:1" });
     assert.equal(events[1].kind === "view" && events[1].view.player?.place.drawing, undefined);
@@ -309,12 +317,35 @@ test("once someone's portrait is drawn it's cut out of its background, and the v
     const events: GameEvent[] = [];
     game.subscribe((e) => events.push(e));
     await game.open("hollow-lantern", "new");
-    for (const answer of ["Ash", "they", "3 3 2 2", "yes"]) await game.submit(answer);
+    for (const answer of ["Ash", "they", "skip", "3 3 2 2", "yes"]) await game.submit(answer);
     const cutout = path.join(artDir, "hollow-lantern", "people", "old-pell.cutout.png");
     // The place, the portrait, then the portrait cut out.
     await waitFor(() => events.some((e) => e.kind === "view" && e.view.player?.people[0].cutout));
     assert.equal(await readFile(cutout, "utf8"), "cut old-pell.png");
     assert.equal((await game.submit("/look")).view.player?.people[0].cutout, cutout, "and it stays");
+    await game.close();
+  }));
+
+test("the player's own portrait is drawn from how they said they look, and drawn again when that changes", () =>
+  withDir(async (artDir) => {
+    const painter = fakePainter();
+    const config = { contentDir: DEFAULT_CONTENT_DIR, storage: "memory", sqliteFile: "", llm: "mock", ollamaUrl: "", ollamaModel: "", artDir } as const;
+    const game = await createGame(config, { pictures: true, painter });
+    await game.open("hollow-lantern", "new");
+    for (const answer of ["Ash", "they", "a wiry youth with a shaved head and a green cloak", "3 3 2 2"]) await game.submit(answer);
+    const begun = (await game.submit("yes")).view.player!;
+    assert.deepEqual(begun.avatar, { drawing: true });
+    const first = avatarOf(begun.character)!;
+    const file = path.join(artDir, "hollow-lantern", "players", `${first.id}.png`);
+    await waitFor(() => existsSync(file));
+    assert.ok(painter.asked.some((p) => p.includes("a wiry youth with a shaved head and a green cloak")));
+    assert.equal(painter.shapes[painter.asked.findIndex((p) => p.includes("green cloak"))], "portrait");
+    assert.deepEqual((await game.submit("/look")).view.player!.avatar, { image: file });
+    // Described anew, it's a new portrait; with no description, none at all.
+    const changed = (await game.submit("/appearance a wiry youth with long red hair")).view.player!;
+    assert.notEqual(avatarOf(changed.character)!.id, first.id);
+    assert.deepEqual(changed.avatar, { drawing: true });
+    assert.equal((await game.submit("/appearance none")).view.player!.avatar, undefined);
     await game.close();
   }));
 
@@ -325,7 +356,7 @@ test("a frontend that doesn't show pictures has nothing drawn", async () => {
     { painter },
   );
   await game.open("hollow-lantern", "new");
-  for (const answer of ["Ash", "they", "3 3 2 2", "yes"]) await game.submit(answer);
+  for (const answer of ["Ash", "they", "skip", "3 3 2 2", "yes"]) await game.submit(answer);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(painter.asked.length, 0);
   await game.close();

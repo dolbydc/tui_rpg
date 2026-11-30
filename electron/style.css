@@ -199,7 +199,7 @@ body {
   color: var(--good);
 }
 
-/* Map: each place a card with its picture, joined by trails; where you are glows. */
+/* Map: a grid of tiles, each place drawn as what it is (a room, a corridor, open ground); where you are glows. */
 
 #map-panel {
   cursor: pointer;
@@ -236,69 +236,32 @@ body {
   fill: #151622;
 }
 
-.map-grid {
-  fill: #262840;
+/* A place's name, over its floor, with a dark halo to read against any ground. */
+.map-label {
+  font: 600 14px system-ui, sans-serif;
+  text-anchor: middle;
+  fill: #d6dbf5;
+  stroke: rgb(10 11 18 / 0.85);
+  stroke-width: 3px;
+  paint-order: stroke;
+  pointer-events: none;
 }
 
-.trail {
-  stroke: #33364f;
-  stroke-width: 10;
-  stroke-linecap: round;
-}
-
-.trail-line {
-  stroke: #5a5f85;
-  stroke-width: 2;
-  stroke-dasharray: 6 8;
-  stroke-linecap: round;
-}
-
-.trail.stub,
-.trail-line.stub {
-  opacity: 0.55;
-}
-
-.unknown {
-  fill: #1d1e2c;
-  stroke: #4a4e70;
-  stroke-width: 2;
-  stroke-dasharray: 4 4;
-}
-
-.unknown-mark {
-  fill: var(--muted);
-  font-size: 16px;
+.here .map-label {
+  fill: var(--accent);
   font-weight: 700;
 }
 
-.card-bg {
-  fill: #262840;
-}
-
-.card-art-blank {
-  fill: url(#blank-art);
-}
-
-.card-strip {
-  fill: rgb(14 15 24 / 0.88);
-}
-
-.card-frame {
-  fill: none;
-  stroke: #3b3f5c;
+/* You, where you are. */
+.map-me {
+  fill: var(--player);
+  stroke: #1a1307;
   stroke-width: 2;
 }
 
-.here .card-frame {
-  stroke: var(--accent);
-  stroke-width: 4;
-}
-
 .here-glow {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 10;
-  opacity: 0.25;
+  fill: var(--player);
+  opacity: 0.3;
   animation: glow 2.4s ease-in-out infinite;
 }
 
@@ -308,42 +271,64 @@ body {
   }
 }
 
-.card-label {
-  fill: var(--muted);
-  font-size: 17px;
-  font-family: system-ui, sans-serif;
-  text-anchor: middle;
+/* Others here with you: their initial, or "?". */
+.map-person {
+  fill: #1d1e2c;
+  stroke: var(--accent);
+  stroke-width: 1.5;
 }
 
-.here .card-label {
-  fill: var(--text);
-  font-weight: 700;
-}
-
-.badge {
-  fill: rgb(14 15 24 / 0.85);
-}
-
-.badge-text {
-  font: 700 15px system-ui, sans-serif;
+.map-person-mark {
+  font: 700 10px system-ui, sans-serif;
   text-anchor: middle;
   fill: var(--accent);
 }
 
-.badge-text.me {
-  fill: var(--player);
+/* The edge of a stretch of open ground, where it meets the next. */
+.map-edge {
+  fill: none;
+  stroke: rgb(255 255 255 / 0.16);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 5;
+}
+
+/* A door across a passage: wood, or a metal hatch. */
+.map-door {
+  fill: #a87a45;
+  stroke: #2b1d12;
+  stroke-width: 1;
+}
+
+.map-door.metal {
+  fill: #9aa8ba;
+  stroke: #1a2230;
 }
 
 .item-dot {
-  fill: var(--good);
+  fill: #f0c75e;
   stroke: rgb(14 15 24 / 0.9);
-  stroke-width: 2;
+  stroke-width: 1.2;
 }
 
 .stairs-text {
-  font: 700 14px system-ui, sans-serif;
+  font: 700 12px system-ui, sans-serif;
   fill: var(--player);
   text-anchor: middle;
+  stroke: rgb(10 11 18 / 0.85);
+  stroke-width: 3px;
+  paint-order: stroke;
+}
+
+.unknown {
+  fill: rgb(29 30 44 / 0.9);
+  stroke: #4a4e70;
+  stroke-width: 1.5;
+  stroke-dasharray: 3 3;
+}
+
+.unknown-mark {
+  fill: var(--muted);
+  font: 700 13px system-ui, sans-serif;
 }
 
 /* The map opened full-size */
@@ -600,6 +585,71 @@ body {
   text-align: center;
   text-shadow: 0 1px 3px rgb(0 0 0 / 0.9);
   line-height: 1.2;
+}
+
+/* You: your own portrait, bottom right of the picture, framed in your colour; the others here sit to its left. */
+#scene-avatar {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  margin: 0;
+  width: 124px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  z-index: 2;
+}
+
+#avatar-frame img,
+#avatar-frame .avatar-blank {
+  display: block;
+  width: 116px;
+  height: 116px;
+  object-fit: cover;
+  object-position: center 20%;
+  border-radius: 12px;
+  border: 3px solid var(--player);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 0.55);
+}
+
+#avatar-frame .avatar-blank {
+  display: grid;
+  place-items: center;
+  background: linear-gradient(#2a2c40, #1d1e2c);
+  color: var(--player);
+  font-size: 44px;
+  font-weight: 700;
+}
+
+#avatar-frame .avatar-blank.drawing {
+  background: linear-gradient(110deg, #23253a 30%, #31345a 50%, #23253a 70%);
+  background-size: 200% 100%;
+  animation: sheen 1.6s linear infinite;
+}
+
+#avatar-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--player);
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.9);
+}
+
+#scene.has-avatar #scene-people {
+  right: 156px;
+}
+
+.who-avatar {
+  width: 40px;
+  height: 40px;
+  align-self: center;
+  border: 2px solid var(--player);
+}
+
+.who-looks {
+  margin: -4px 0 8px;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 /* Whoever the player is talking with, large over the picture; the picture dims behind them. */
@@ -1050,4 +1100,108 @@ body {
 
 #terminal .xterm .scrollbar {
   display: none !important;
+}
+
+/* How the campaign ended: a card across the window, or (folded) a banner along the top of it. */
+#ending {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(8 9 14 / 0.78);
+  backdrop-filter: blur(2px);
+  cursor: pointer;
+  --verdict: var(--good);
+}
+
+#ending[hidden] {
+  display: none;
+}
+
+#ending.defeat {
+  --verdict: var(--bad);
+}
+
+.ending-card {
+  max-width: 640px;
+  max-height: 100%;
+  overflow: auto;
+  padding: 28px 32px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-top: 4px solid var(--verdict);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.6);
+}
+
+.ending-card .verdict {
+  color: var(--verdict);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-size: 13px;
+}
+
+.ending-card h2 {
+  margin: 6px 0 12px;
+  font-size: 26px;
+}
+
+.ending-card p {
+  line-height: 1.55;
+  white-space: pre-line;
+}
+
+.ending-card .hint {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 0;
+}
+
+#ending.folded {
+  inset: 0 var(--sidebar) auto 0;
+  background: none;
+  backdrop-filter: none;
+  padding: 8px;
+}
+
+#ending.folded .ending-card {
+  padding: 8px 14px;
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  max-width: none;
+}
+
+#ending.folded h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+#ending.folded p {
+  display: none;
+}
+
+.ending-card .hint {
+  float: none;
+  opacity: 1;
+}
+
+/* A locked way on the map. */
+.map-lock-bg {
+  fill: var(--panel);
+  stroke: var(--bad);
+  stroke-width: 2;
+}
+
+.map-lock-shackle {
+  fill: none;
+  stroke: var(--bad);
+  stroke-width: 2.5;
+}
+
+.map-lock-body {
+  fill: var(--bad);
 }

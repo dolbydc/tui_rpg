@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Box, Text, Transform, useBoxMetrics, type DOMElement, type TextProps } from "ink";
-import { clock, formatBonus, statBonus, type Character, type LogLine, type MapView, type PlayerStatus, type Quest } from "../engine/api.js";
+import { clock, formatBonus, statBonus, type Character, type EndingView, type LogLine, type MapView, type PlayerStatus, type Quest } from "../engine/api.js";
 import type { LineState } from "./line-editor.js";
 import { cellsAcross, renderMap, type Glyph, type GlyphStyle } from "./map-grid.js";
 
@@ -224,9 +224,14 @@ export function Inventory({ items }: { items: string[] }) {
   );
 }
 
-export function QuestLog({ quests }: { quests: Quest[] }) {
+export function QuestLog({ quests, ending }: { quests: Quest[]; ending?: EndingView }) {
   return (
     <Panel title="Quests">
+      {ending && (
+        <Text bold color={ending.outcome === "victory" ? "green" : "red"}>
+          {ending.outcome === "victory" ? "★ Victory" : "✗ Defeat"}: {ending.title}
+        </Text>
+      )}
       {quests.length ? (
         quests.map((quest) => (
           <Text key={quest.id} dimColor={quest.status === "completed"}>

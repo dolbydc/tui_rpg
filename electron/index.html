@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src file: data:; font-src file: data:"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src file: data:; media-src file:; font-src file: data:"
     />
     <title>TUI RPG</title>
     <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css" />
@@ -23,6 +23,11 @@
         </div>
         <!-- Portraits of who's here, over the picture. -->
         <ul id="scene-people"></ul>
+        <!-- You: your own portrait, bottom right, once you've said how you look. -->
+        <figure id="scene-avatar" hidden>
+          <div id="avatar-frame"></div>
+          <figcaption id="avatar-name"></figcaption>
+        </figure>
       </section>
       <!-- The story and the input line: the terminal UI, without its sidebar. -->
       <main id="terminal"></main>
@@ -51,6 +56,15 @@
         <ul id="quests" class="list"></ul>
       </section>
     </aside>
+    <!-- How the campaign ended, won or lost, across the picture and story once it's over. A click folds it away. -->
+    <div id="ending" hidden>
+      <div class="ending-card">
+        <div id="ending-verdict" class="verdict"></div>
+        <h2 id="ending-title"></h2>
+        <p id="ending-text"></p>
+        <p class="hint">Type /new to begin again · click to fold this away</p>
+      </div>
+    </div>
     <!-- The whole level's map, opened from the panel; a click or Esc closes it. -->
     <div id="map-overlay" hidden>
       <div class="map-sheet">

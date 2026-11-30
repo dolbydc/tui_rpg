@@ -1,6 +1,7 @@
 import path from "node:path";
 import { COMFY_MODELS, type ComfyModel } from "./art/comfy.js";
 import { DEFAULT_CUTOUT_MODEL } from "./art/cutout.js";
+import { DEFAULT_CONTEXT } from "./llm/ollama.js";
 import { PLAYERS, type PlayerName } from "./voice/players.js";
 
 /** Where campaigns live, one folder each. */
@@ -20,6 +21,11 @@ export interface Config {
   llm: "ollama" | "mock";
   ollamaUrl: string;
   ollamaModel: string;
+  /**
+   * The model's context window, in tokens (Ollama's num_ctx). Ollama's own default (4096) is smaller than an NPC's
+   * dialogue prompt, and it silently drops what doesn't fit (their persona, how they speak, what was just said).
+   */
+  ollamaContext: number;
   /** Read narration and dialogue aloud (local Kokoro text-to-speech). */
   voice: "on" | "off";
   /** What plays the audio, when the one picked for this system isn't wanted. */
@@ -36,6 +42,8 @@ export interface Config {
   artDir: string;
   /** NPCs decide what to do each turn with the language model ("on"), or only follow their routines ("off"). */
   npcAgents: "on" | "off";
+  /** How many NPCs decide what to do each turn, at most; the rest keep to their routines. */
+  npcDecisions: number;
   /** The background-removal model portraits are cut out with (a Hugging Face id), or "off". */
   cutoutModel: string;
 }
@@ -48,6 +56,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     llm: oneOf(env.TUI_RPG_LLM, ["ollama", "mock"], "TUI_RPG_LLM"),
     ollamaUrl: env.OLLAMA_URL ?? "http://localhost:11434",
     ollamaModel: env.OLLAMA_MODEL ?? "gemma4:12b",
+    ollamaContext: count(env.OLLAMA_NUM_CTX, DEFAULT_CONTEXT, "OLLAMA_NUM_CTX") || DEFAULT_CONTEXT,
     voice: oneOf(env.TUI_RPG_VOICE, ["on", "off"], "TUI_RPG_VOICE"),
     player: env.TUI_RPG_PLAYER === undefined ? undefined : oneOf(env.TUI_RPG_PLAYER, PLAYERS, "TUI_RPG_PLAYER"),
     music: oneOf(env.TUI_RPG_MUSIC, ["on", "off"], "TUI_RPG_MUSIC"),
@@ -56,8 +65,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     comfyModel: oneOf(env.TUI_RPG_COMFY_MODEL, COMFY_MODELS, "TUI_RPG_COMFY_MODEL"),
     artDir: env.TUI_RPG_ART_DIR ?? DEFAULT_ART_DIR,
     npcAgents: oneOf(env.TUI_RPG_NPC_AGENTS, ["on", "off"], "TUI_RPG_NPC_AGENTS"),
+    npcDecisions: count(env.TUI_RPG_NPC_DECISIONS, 2, "TUI_RPG_NPC_DECISIONS"),
     cutoutModel: env.TUI_RPG_CUTOUT_MODEL || DEFAULT_CUTOUT_MODEL,
   };
+}
+
+/** A whole number, 0 or more. */
+function count(value: string | undefined, fallback: number, name: string): number {
+  if (value === undefined || value === "") return fallback;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`${name} must be a whole number, 0 or more (got "${value}")`);
+  return n;
 }
 
 function volume(value: string | undefined): number {

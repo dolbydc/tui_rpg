@@ -2,6 +2,7 @@ import type { GameState, LocationDef, LogLine, NpcDef, NpcMemory, NpcPlan, TimeO
 import { ACTIONS_PER_TURN, type WorldEngine } from "./engine.js";
 import { knowsPlayerName, memoriesOf, newMemory } from "./memory.js";
 import { NOTICE } from "./perception.js";
+import { withNames } from "./names.js";
 
 /** How many places an NPC can cross in a turn: as many as the player can. */
 export const NPC_STEPS = ACTIONS_PER_TURN;
@@ -35,9 +36,42 @@ export function deciders(world: WorldEngine, state: GameState): NpcDef[] {
   return [...world.world.npcs.values()].filter((npc) => npc.id !== state.conversation?.npcId);
 }
 
+/** How many turns' waiting being where the player is counts for, in choosing who decides; a step away, ADJACENT. */
+const HERE = 2;
+const ADJACENT = 1;
+
+/**
+ * Who decides this turn, out of everyone who could: at most `limit` of them, so the model isn't kept busy with
+ * everyone at once. Whoever has waited longest since they last decided (`lastDecided`: the turn each last did)
+ * goes first, and being where the player is, or a step away, counts as having waited a little longer: those
+ * near the player decide more often, but everyone gets their turn. The rest keep to their routines.
+ */
+export function chooseDeciders(
+  world: WorldEngine,
+  state: GameState,
+  lastDecided: ReadonlyMap<string, number>,
+  limit: number,
+): NpcDef[] {
+  const here = state.locationId;
+  const near = new Set(Object.values(world.location(here).exits));
+  const closeness = (npc: NpcDef) => {
+    const at = world.npcLocation(npc, state);
+    return at === here ? HERE : near.has(at) ? ADJACENT : 0;
+  };
+  return deciders(world, state)
+    .map((npc, order) => {
+      const close = closeness(npc);
+      return { npc, order, close, due: state.turn - (lastDecided.get(npc.id) ?? 0) + close };
+    })
+    .sort((a, b) => b.due - a.due || b.close - a.close || a.order - b.order)
+    .slice(0, Math.max(0, limit))
+    .map(({ npc }) => npc);
+}
+
 export function situation(world: WorldEngine, state: GameState, memories: readonly NpcMemory[], npc: NpcDef): Situation {
   const at = world.npcLocation(npc, state);
-  const place = world.location(at);
+  const where = world.location(at);
+  const place = { ...where, description: withNames(where.description, state.character.name) };
   const usual = npc.routine ? world.npcLocation(npc, { ...state, companions: [], npcPlaces: {} }) : undefined;
   return {
     npc,
@@ -46,7 +80,7 @@ export function situation(world: WorldEngine, state: GameState, memories: readon
     people: world.npcsAt(at, state).filter((n) => n.id !== npc.id),
     ...(state.locationId === at && {
       stranger: {
-        ...(knowsPlayerName(npc.id, memories) && { name: state.character.name }),
+        ...(knowsPlayerName(npc.id, memories, world.world.start.knownTo) && { name: state.character.name }),
         pronouns: state.character.pronouns,
       },
     }),
@@ -97,7 +131,7 @@ export function enact(world: WorldEngine, state: GameState, plans: readonly NpcP
       case "seek_player": {
         if (companion) continue;
         const target = plan.action === "go" ? plan.to : next.locationId;
-        to = world.path(at, target).slice(0, NPC_STEPS).at(-1) ?? at;
+        to = world.path(at, target, { npc, state: next }).slice(0, NPC_STEPS).at(-1) ?? at;
         if (to === at) continue;
         next.npcPlaces = { ...next.npcPlaces, [npc.id]: to };
         seen = false;
@@ -105,7 +139,7 @@ export function enact(world: WorldEngine, state: GameState, plans: readonly NpcP
       }
       case "leave_player": {
         if (!companion) continue;
-        to = plan.to ? (world.path(at, plan.to).slice(0, NPC_STEPS).at(-1) ?? at) : at;
+        to = plan.to ? (world.path(at, plan.to, { npc, state: next }).slice(0, NPC_STEPS).at(-1) ?? at) : at;
         next.companions = next.companions!.filter((id) => id !== npc.id);
         next.npcPlaces = { ...next.npcPlaces, [npc.id]: to };
         seen = to === at && Boolean(doing);
@@ -120,7 +154,10 @@ export function enact(world: WorldEngine, state: GameState, plans: readonly NpcP
       case "change": {
         const change = plan.change.trim();
         if (!change) continue;
-        next.locationNotes = { ...next.locationNotes, [at]: [...(next.locationNotes[at] ?? []), change] };
+        // The same change again (shutters already nailed shut) is what they're doing, not news about the place.
+        if (!(next.locationNotes[at] ?? []).includes(change)) {
+          next.locationNotes = { ...next.locationNotes, [at]: [...(next.locationNotes[at] ?? []), change] };
+        }
         seen = true;
         break;
       }

@@ -1,5 +1,7 @@
 ---
 name: Thornwood Depths 1
+terrain: forest
+size: large
 exits:
   west: forest-edge
 items:

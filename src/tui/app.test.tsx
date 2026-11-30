@@ -19,7 +19,7 @@ for (const sidebar of [false, true]) {
     const terminal = new RemoteTerminal((data) => (drawn += data), { columns: 100, rows });
     const game = await createGame({ contentDir: DEFAULT_CONTENT_DIR, storage: "memory", sqliteFile: "", llm: "mock", ollamaUrl: "", ollamaModel: "" });
     await game.open("hollow-lantern", "new");
-    for (const answer of ["Ash", "they", "3 3 2 2"]) await game.submit(answer);
+    for (const answer of ["Ash", "they", "skip", "3 3 2 2"]) await game.submit(answer);
     const opened = { lines: (await game.submit("yes")).lines, resumed: false, view: (await game.submit("/look")).view, cast: NO_CAST };
     const audio = { voice: new VoiceOver(new SilentSpeaker(), NO_CAST, false), music: new MusicPlayer({ enabled: false }) };
     // debug: every frame is written whole, so the last one can be read back.
@@ -52,7 +52,7 @@ test("the story scrolls back with PgUp and ↑ (several in one chunk, as the whe
   const terminal = new RemoteTerminal((data) => (drawn += data), { columns: 100, rows });
   const game = await createGame({ contentDir: DEFAULT_CONTENT_DIR, storage: "memory", sqliteFile: "", llm: "mock", ollamaUrl: "", ollamaModel: "" });
   await game.open("hollow-lantern", "new");
-  for (const answer of ["Ash", "they", "3 3 2 2"]) await game.submit(answer);
+  for (const answer of ["Ash", "they", "skip", "3 3 2 2"]) await game.submit(answer);
   const opened = { lines: (await game.submit("yes")).lines, resumed: false, view: (await game.submit("/look")).view, cast: NO_CAST };
   const audio = { voice: new VoiceOver(new SilentSpeaker(), NO_CAST, false), music: new MusicPlayer({ enabled: false }) };
   const app = render(<App game={game} opened={opened} {...audio} onMenu={() => {}} sidebar={false} />, {

@@ -4,6 +4,8 @@ export interface Utterance {
   voice: string;
   /** Seconds of silence after it. */
   pause?: number;
+  /** How fast it's said: 1 is the voice's own pace; below 1, slower (a sound, or a word set apart, said with weight). */
+  speed?: number;
 }
 
 /** Reads text aloud in the background. Like LlmProvider, the rest of the app only sees this interface. */

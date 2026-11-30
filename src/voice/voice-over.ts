@@ -22,7 +22,16 @@ export function voiceScript(lines: LogLine[], cast: Cast): Utterance[] {
         .split("\n")
         .filter((l) => !places.has(bare(l)))
         .join("\n");
-      return /\w/.test(text) ? [{ text, voice: narrator }] : [];
+      // Something the narrator sets apart in *asterisks* (a sound, *drip-drip*; a word stressed) is said on its own,
+      // slower and with a beat either side, never as "asterisk".
+      return text
+        .split(/(\*[^*\n]+\*)/)
+        .map((part): Utterance =>
+          /^\*[^*]+\*$/.test(part)
+            ? { text: part.slice(1, -1).trim(), voice: narrator, speed: SET_APART_SPEED, pause: SET_APART_PAUSE }
+            : { text: part.replace(/[*_]/g, "").trim(), voice: narrator },
+        )
+        .filter((u) => /\w/.test(u.text));
     }
     if (line.kind !== "npc") return []; // the player's own input, system notes and errors stay silent
     const npc = line.npcId ? cast.npcs[line.npcId] : undefined;
@@ -35,6 +44,10 @@ export function voiceScript(lines: LogLine[], cast: Cast): Utterance[] {
       .filter((u) => /\w/.test(u.text));
   });
 }
+
+/** How a word or sound the narrator sets apart in *asterisks* is said: slower than the rest, then a beat of quiet. */
+export const SET_APART_SPEED = 0.75;
+export const SET_APART_PAUSE = 0.5;
 
 /** A line as a heading, without formatting or closing punctuation, to compare with place names. */
 function bare(line: string): string {

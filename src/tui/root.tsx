@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Text, useApp } from "ink";
 import type { Game, Opened } from "../engine/api.js";
-import type { MusicPlayer } from "../voice/music.js";
+import type { Music } from "../voice/music.js";
 import type { VoiceOver } from "../voice/voice-over.js";
 import { App } from "./app.js";
 import { menuItems, StartMenu, type MenuChoice, type MenuItem } from "./menu.js";
@@ -12,7 +12,7 @@ type Screen =
   | { kind: "game"; opened: Opened; key: number };
 
 /** The start menu, then the game chosen there; /new comes back to the menu. */
-export function Root({ game, voice, music, sidebar = true }: { game: Game; voice: VoiceOver; music: MusicPlayer; sidebar?: boolean }) {
+export function Root({ game, voice, music, sidebar = true }: { game: Game; voice: VoiceOver; music: Music; sidebar?: boolean }) {
   const { exit } = useApp();
   const [screen, setScreen] = useState<Screen>({ kind: "loading" });
 

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { cp, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
-import { DEFAULT_CONTENT_DIR } from "../config.js";
+import { DEFAULT_CAMPAIGN_DIR, DEFAULT_CONTENT_DIR } from "../config.js";
 import { MockProvider } from "../llm/mock.js";
 import { InMemoryStore } from "../storage/memory.js";
 import { menuItems } from "../tui/menu.js";
@@ -13,6 +16,7 @@ test("every campaign in content/ is offered, by title, and loads", async () => {
   assert.deepEqual(
     campaigns.map((c) => [c.id, c.title]),
     [
+      ["mars-awakening", "Mars Awakening"],
       ["hollow-lantern", "The Hollow Lantern"],
       ["those-dark-places", "Those Dark Places"],
     ],
@@ -53,13 +57,33 @@ test("the menu offers saved games first, then a new game of each campaign, warni
     items.map((i) => [i.section, i.label, i.choice.kind]),
     [
       ["Continue", "The Hollow Lantern", "continue"],
+      ["New game", "Mars Awakening", "new"],
       ["New game", "The Hollow Lantern", "new"],
       ["New game", "Those Dark Places", "new"],
       ["", "Quit", "quit"],
     ],
   );
   assert.equal(items[0].detail, "Wren, turn 14, 2 hours ago");
-  assert.match(items[1].detail!, /replaces your saved game/);
-  assert.doesNotMatch(items[2].detail!, /replaces/);
-  assert.match(items[2].detail!, /Deep Bore 4 broke into something/);
+  assert.match(items[2].detail!, /replaces your saved game/);
+  assert.doesNotMatch(items[3].detail!, /replaces/);
+  assert.match(items[3].detail!, /Deep Bore 4 broke into something/);
+});
+
+test("a campaign edited since it was opened is loaded afresh next time; one that wasn't is kept", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "tui-rpg-edit-"));
+  try {
+    await cp(DEFAULT_CAMPAIGN_DIR, path.join(dir, "hollow-lantern"), { recursive: true });
+    const library = await CampaignLibrary.load(dir, new InMemoryStore(), new MockProvider());
+    const first = await library.get("hollow-lantern");
+    assert.equal(await library.get("hollow-lantern"), first, "unchanged: the same one");
+    const square = path.join(dir, "hollow-lantern", "locations", "village-square.md");
+    await writeFile(square, (await readFile(square, "utf8")).replace("A muddy", "A freshly swept"));
+    const later = new Date(Date.now() + 5000);
+    await utimes(square, later, later);
+    const second = await library.get("hollow-lantern");
+    assert.notEqual(second, first, "edited: loaded again");
+    assert.notEqual(second.world.location("village-square").description, first.world.location("village-square").description);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
 });

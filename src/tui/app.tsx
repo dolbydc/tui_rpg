@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Box, useApp, useInput, useWindowSize } from "ink";
 import type { Game, GameView, LogLine, Opened } from "../engine/api.js";
-import type { MusicPlayer } from "../voice/music.js";
+import type { Music } from "../voice/music.js";
 import type { VoiceOver } from "../voice/voice-over.js";
 import { EMPTY_LINE, editLine, type LineState } from "./line-editor.js";
 import { CharacterSheet, DialogueLog, InputLine, Inventory, MapPanel, QuestLog, type ScrollRange } from "./panels.js";
@@ -15,7 +15,7 @@ interface AppProps {
   opened: Opened;
   voice: VoiceOver;
   /** Plays the mood music of wherever the player is. */
-  music: MusicPlayer;
+  music: Music;
   /** Back to the start menu (/new). */
   onMenu: () => void;
   /** Draw the sidebar (map, character, inventory, quests); off where the frontend draws its own. */
@@ -131,7 +131,7 @@ export function App({ game, opened, voice, music, onMenu, sidebar = true }: AppP
             <MapPanel map={player.map} width={SIDEBAR_WIDTH} rows={mapRows} />
             <CharacterSheet character={player.character} status={player.status} />
             <Inventory items={player.character.inventory} />
-            <QuestLog quests={player.quests} />
+            <QuestLog quests={player.quests} ending={player.ending} />
           </Box>
         )}
       </Box>

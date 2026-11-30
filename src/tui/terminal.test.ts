@@ -48,9 +48,12 @@ test("where the host draws the panels, the terminal UI draws only the story", as
   const app = runTui(game, audio, { stdin: terminal.stdin, stdout: terminal.stdout, sidebar: false });
   try {
     await until(() => drawn, /New game/);
+    // The Hollow Lantern, second on the menu.
+    terminal.input("\x1b[B");
+    await until(() => drawn, /› 2\. The Hollow Lantern/);
     terminal.input("\r");
     // Each answer once its question has been asked.
-    for (const [question, answer] of [[/character's name\?/, "Ash"], [/pronouns\?/, "they"], [/points/, "3 3 2 2"], [/Begin with this character\?/, "yes"]] as const) {
+    for (const [question, answer] of [[/character's name\?/, "Ash"], [/pronouns\?/, "they"], [/How does Ash look\?/, "skip"], [/points/, "3 3 2 2"], [/Begin with this character\?/, "yes"]] as const) {
       await until(() => drawn, question);
       terminal.input(answer + "\r");
     }

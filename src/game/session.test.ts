@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { test } from "node:test";
 import { DEFAULT_CAMPAIGN_DIR } from "../config.js";
 import type { Activity, GameState } from "../domain/types.js";
@@ -12,6 +13,8 @@ import { fixedDice as dice } from "../world/checks.js";
 import { SessionController } from "./session.js";
 
 const world = new WorldEngine(await loadWorld(DEFAULT_CAMPAIGN_DIR));
+// The cellar's lock is tested on its own (world/locks.test.ts); here the cellar is open, as it used to be.
+delete world.location("hollow-lantern-inn").locks;
 /** The cellar's pile of crates, as the content has it ("6 crates"). */
 const CRATES = world.location("inn-cellar").items[0];
 
@@ -44,8 +47,12 @@ test("free text is interpreted, resolved, then narrated", async () => {
   await session.start();
 
   const result = await session.submit("I head toward the woods");
-  assert.deepEqual(result.lines, [{ kind: "narration", text: "Brambles scratch at you." }]);
+  assert.deepEqual(result.lines, [
+    { kind: "narration", text: "Brambles scratch at you." },
+    { kind: "system", text: "— Turn 2 —" },
+  ]);
   assert.equal(session.scene.location.id, "forest-edge");
+  assert.equal(session.status.actionsLeft, 3, "leaving ends the turn: a fresh one starts on arrival");
   // The narrator is told the authoritative outcome.
   assert.match(llm.requests[1].messages[1].content, /moved to Edge of the Thornwood/);
 });
@@ -90,8 +97,8 @@ test("resumes a saved campaign from the store", async () => {
   const lines = await resumed.start();
   assert.equal(resumed.scene.location.id, "forest-edge");
   assert.ok(resumed.scene.character.inventory.includes("shard of lantern glass"));
-  assert.match(lines.at(-1)!.text, /Resumed at turn 1/);
-  assert.deepEqual(resumed.status, { turn: 1, actionsLeft: 1, actionsPerTurn: 3, nextLevelXp: 100, drive: 2, drivePerQuest: 2, time: { day: 1, minutes: 1200, phase: "night" } });
+  assert.match(lines.at(-1)!.text, /Resumed at turn 2/);
+  assert.deepEqual(resumed.status, { turn: 2, actionsLeft: 2, actionsPerTurn: 3, nextLevelXp: 100, drive: 2, drivePerQuest: 2, time: { day: 1, minutes: 1210, phase: "night" } });
   assert.deepEqual(resumed.map.cells.map((c) => c.id), ["village-square", "forest-edge"]);
 });
 
@@ -118,23 +125,11 @@ test("NPCs who meet relay what they know, and it shapes what they later tell the
     return "Hm.";
   });
   await session.start();
-  await session.submit("/go east"); // turn 1: Pell, in the square, sees Wren head east
-  await session.submit("/go west"); // and come back
-  await session.submit("/wait");
-  await session.submit("/go east"); // turn 2: and again
-  await session.submit("/go west");
-  // Wren's last action of turn 2 takes them into the inn; Pell heads there for his supper as turn 3
-  // begins, and he and Marta talk in front of Wren.
-  const meeting = await session.submit("/go inn");
-  assert.deepEqual(
-    meeting.lines.slice(1).map((l) => l.text),
-    // Names the player hasn't learned are shown as epithets, even if the model uses them.
-    [
-      "The old man follows you from Brackenford Square.",
-      "The innkeeper and the old man trade low words by the fire.",
-      "— Turn 3 —",
-    ],
-  );
+  await session.submit("/go east"); // turn 1 ends as Wren leaves: Pell, in the square, sees them head east
+  await session.submit("/go west"); // turn 2 ends; as turn 3 begins Pell heads to the inn for his supper
+  // Wren follows them into the inn, where Pell has told Marta what he saw.
+  const arrived = await session.submit("/go inn");
+  assert.match(arrived.lines[0].text, /People here: .*old man/);
 
   const { memories } = (await store.load("test"))!;
   const heard = (npcId: string) => memories.filter((m) => m.npcId === npcId && m.kind === "heard");
@@ -147,6 +142,23 @@ test("NPCs who meet relay what they know, and it shapes what they later tell the
   await session.submit("/talk innkeeper Have you seen anything strange?");
   const dialogue = llm.requests.at(-1)!.messages[0].content;
   assert.match(dialogue, /heard from Old Pell\) The stranger left Brackenford Square, heading east/);
+});
+
+test("two NPCs meeting where the player is talk in front of them, shown by the names the player knows", async () => {
+  const { session } = setup((req) =>
+    req.messages[0].content.startsWith("Two characters")
+      ? JSON.stringify({ a_tells_b: [], b_tells_a: [], summary: "Marta and Old Pell trade low words by the fire." })
+      : "Hm.",
+  );
+  await session.start();
+  await session.submit("/wait");
+  // Wren goes into the inn as turn 2 ends; Pell heads there for his supper as turn 3 begins.
+  const meeting = await session.submit("/go inn");
+  assert.deepEqual(
+    meeting.lines.slice(1).map((l) => l.text),
+    // Names the player hasn't learned are shown as epithets, even if the model uses them.
+    ["The old man follows you from Brackenford Square.", "The innkeeper and the old man trade low words by the fire.", "— Turn 3 —"],
+  );
 });
 
 test("an NPC only uses the player's name after being told it", async () => {
@@ -163,7 +175,7 @@ test("an NPC only uses the player's name after being told it", async () => {
   // (Pell then heads to the inn and gossips with Marta, so pick out his dialogue prompt.)
   const after = llm.requests.findLast((r) => r.messages[0].content.startsWith("You are Old Pell"))!.messages[0].content;
   const pronouns = world.world.start.character.pronouns;
-  assert.ok(after.includes(`talking to Wren (${pronouns}), the stranger in town`));
+  assert.ok(after.includes(`talking to Wren (${pronouns}), the player character, whom you know by name`));
 });
 
 test("a gift is saved, and the NPC knows what they were given", async () => {
@@ -289,12 +301,17 @@ test("/new goes to the menu; a new character there restarts the campaign with th
   assert.deepEqual(await session.submit("/new"), { lines: [], menu: true });
   assert.match(session.newCharacter().at(-1)!.text, /name\?/);
   await session.submit("Ash Thorne");
-  await session.submit("she");
+  assert.match((await session.submit("she")).lines[0].text, /How does Ash Thorne look\?/);
+  assert.match((await session.submit("x".repeat(301))).lines[0].text, /under 300 characters/);
+  await session.submit("a tall woman,   shaved head, a green cloak");
   assert.match((await session.submit("might 6 wits 2 grace 1 charisma 2")).lines[0].text, /That's 11 points/);
   assert.match((await session.submit("7 1 1 1")).lines[0].text, /must be 1–6/);
   assert.match((await session.submit("/look")).lines[0].text, /Finish making your character/);
   const summary = await session.submit("cha 1 might 5 wits 3 grace 1");
-  assert.equal(summary.lines[0].text, "Ash Thorne (she/her): might 5 (+2), wits 3 (+1), grace 1 (−1), charisma 1 (−1). HP 10.");
+  assert.equal(
+    summary.lines[0].text,
+    "Ash Thorne (she/her): might 5 (+2), wits 3 (+1), grace 1 (−1), charisma 1 (−1). HP 10. Looks: a tall woman, shaved head, a green cloak.",
+  );
   assert.equal(session.scene.location.id, "forest-edge", "the old game carries on until the new one starts");
 
   const begun = await session.submit("yes");
@@ -305,6 +322,21 @@ test("/new goes to the menu; a new character there restarts the campaign with th
     ["Ash Thorne", "she/her", { might: 5, wits: 3, grace: 1, charisma: 1 }],
   );
   assert.equal((await store.load("test"))?.state.character.name, "Ash Thorne");
+  assert.equal(session.scene.character.appearance, "a tall woman, shaved head, a green cloak");
+});
+
+test("/appearance shows how the character looks, and changes it, saved and taking no time", async () => {
+  const { session, store } = setup();
+  await session.start();
+  assert.match((await session.submit("/appearance")).lines[0].text, /haven't said how .* looks/);
+  const before = session.status.actionsLeft;
+  assert.match((await session.submit("/appearance a broad man with a red beard")).lines[0].text, /now looks like this: a broad man with a red beard/);
+  assert.equal(session.scene.character.appearance, "a broad man with a red beard");
+  assert.equal((await store.load("test"))?.state.character.appearance, "a broad man with a red beard");
+  assert.equal(session.status.actionsLeft, before, "it takes no action");
+  assert.match((await session.submit("/appearance")).lines[0].text, /a broad man with a red beard/);
+  await session.submit("/appearance none");
+  assert.equal(session.scene.character.appearance, undefined);
 });
 
 test("/cancel abandons a new character and keeps the current game", async () => {
@@ -328,7 +360,7 @@ test("a first character can be made before there's any game; giving up on it goe
   assert.deepEqual(await session.submit("look around"), { lines: [], menu: true });
 
   session.newCharacter();
-  for (const answer of ["Ash", "they", "3 3 2 2"]) await session.submit(answer);
+  for (const answer of ["Ash", "they", "skip", "3 3 2 2"]) await session.submit(answer);
   const begun = await session.submit("yes");
   assert.equal(begun.reset, true);
   assert.equal(session.playing, true);
@@ -476,7 +508,7 @@ test("asking to take several things takes one, and says so", async () => {
     "(You can only pick up one thing at a time. The lantern-key is still here.)",
   ]);
   assert.ok(!session.scene.character.inventory.includes("lantern-key"));
-  assert.equal(session.status.actionsLeft, 2);
+  assert.equal(session.status.actionsLeft, 1, "arrived with three; searching and taking cost one each");
 });
 
 test("sleeping passes the night: the player wakes at 07:00, rested, and the world has moved on", async () => {
@@ -485,7 +517,7 @@ test("sleeping passes the night: the player wakes at 07:00, rested, and the worl
   await session.submit("/go inn");
   await session.submit("/talk innkeeper Good night.");
   const woke = await session.submit("I find a corner and sleep");
-  assert.equal(woke.lines.at(-1)?.text, "— Turn 2 —");
+  assert.equal(woke.lines.at(-1)?.text, "— Turn 3 —", "going into the inn ended turn 1; sleeping, turn 2");
   assert.deepEqual(session.status.time, { day: 2, minutes: 420, phase: "morning" });
   assert.equal(session.status.actionsLeft, 3);
   assert.match(llm.requests.at(-1)!.messages[1].content, /wakes rested, now: day 2, morning \(07:00\)/);
@@ -560,23 +592,22 @@ test("putting something down needs no roll: it just leaves the inventory and lie
   assert.doesNotMatch(prompt, /attempt to/);
 });
 
-test("a place the player has been can be reached in one go, a step per action, across turns", async () => {
+test("a place the player has been can be reached in one go, a turn per step, arriving with a fresh turn", async () => {
   const { session, llm } = setup((req) => (req.json ? '{"kind":"move","direction":"Edge of the Thornwood"}' : "You walk."));
   await session.start();
-  for (const step of ["/go inn", "/go down", "/go up", "/go out", "/go east"]) await session.submit(step);
-  await session.submit("/go west");
-  assert.deepEqual(session.status.actionsLeft, 3, "turn 2, all actions left");
+  for (const step of ["/go inn", "/go down", "/go up", "/go out", "/go east", "/go west"]) await session.submit(step);
+  assert.deepEqual([session.status.turn, session.status.actionsLeft], [7, 3], "each place left ended a turn");
 
-  // Back down to the cellar: square → inn → cellar, three steps, three actions.
+  // Back down to the cellar: square → inn → cellar, two steps, two turns.
   const there = await session.submit("/go cellar");
   assert.equal(session.scene.location.id, "inn-cellar");
   assert.equal(there.lines[0].text, "You make your way there by way of The Hollow Lantern.");
-  assert.deepEqual([session.status.turn, session.status.actionsLeft], [3, 1]);
+  assert.deepEqual([session.status.turn, session.status.actionsLeft], [9, 3]);
 
-  // And by free text, back out to the woods: three steps with one action left, so two into the next turn.
+  // And by free text, back out to the woods: three steps, three turns.
   await session.submit("head back to the edge of the woods");
   assert.equal(session.scene.location.id, "forest-edge");
-  assert.deepEqual([session.status.turn, session.status.actionsLeft], [4, 1]);
+  assert.deepEqual([session.status.turn, session.status.actionsLeft], [12, 3]);
   const narration = llm.requests.findLast((r) => r.messages[1]?.content.includes("Outcome decided"))!.messages[1].content;
   assert.match(narration, /made their way from Hollow Lantern Inn's Cellar by way of The Hollow Lantern, then Brackenford Square to Edge of the Thornwood/);
 });
@@ -657,8 +688,8 @@ function withAgents(respond: MockResponder = () => "(narration)") {
 test("NPCs decide what to do in the background, do it as the turn ends, and coming back shows only what changed", async () => {
   const { session, llm } = withAgents();
   await session.start();
-  await session.submit("/go inn");
-  await session.submit("/go out");
+  // The player takes a moment, as players do; the NPCs decide meanwhile (the turn won't wait for them).
+  await new Promise((resolve) => setTimeout(resolve, 20));
   const ended = await session.submit("/wait");
   // Each NPC was asked, once, while the turn was played.
   assert.equal(llm.requests.filter((r) => /do next\?/.test(r.messages.at(-1)!.content)).length >= 2, true);
@@ -666,8 +697,12 @@ test("NPCs decide what to do in the background, do it as the turn ends, and comi
   assert.ok(ended.lines.some((l) => l.text === "The old man whittles a stick by the well."), ended.lines.map((l) => l.text).join("\n"));
   assert.ok(!ended.lines.some((l) => /shutters/.test(l.text)), "Marta's work at the inn happened out of sight");
 
+  // Going in, it's found as it is now; going out and back, only what's changed since is told.
+  const into = await session.submit("/go inn");
+  assert.match(into.lines[0].text, /\nChanged: The inn's shutters are nailed shut\./);
+  await session.submit("/go out");
   const back = await session.submit("/go inn");
-  assert.equal(back.lines[0].text.split("\n")[1], "Since you were last here: The inn's shutters are nailed shut.");
+  assert.equal(back.lines[0].text.split("\n")[1], "Since you were last here: No longer here: the old man.");
 });
 
 test("coming back somewhere, the narrator is told not to describe it again, only what's different", async () => {
@@ -680,8 +715,8 @@ test("coming back somewhere, the narrator is told not to describe it again, only
   await session.submit("/go out");
   await session.submit("I go back into the inn");
   const again = llm.requests.at(-1)!.messages.at(-1)!.content;
-  assert.match(again, /The player has been at The Hollow Lantern before, about 10 minutes ago, and knows it: don't describe the place again/);
-  assert.match(again, /Nothing about it has changed since/);
+  assert.match(again, /The player has been at The Hollow Lantern before, about 20 minutes ago, and knows it: don't describe the place again/);
+  assert.match(again, /Here now who weren't before: a hunched old man/, "Pell came in for his supper meanwhile");
 });
 
 test("whoever the player talks with is in the conversation for a few actions; the one who just replied is speaking", async () => {
@@ -737,4 +772,73 @@ test("an NPC is told what the time of day means, so a morning isn't mistaken for
   assert.match(system.content, /Right now it is day 2, morning \(07:\d0\): the sun is up and the day is still young; it's hours until dark/);
   assert.doesNotMatch(system.content, /"Evening\."/, "the example line doesn't suggest a time of day");
   assert.match(user.content, /may be from another time of day/);
+});
+
+test("the campaign ends when an ending holds: the epilogue and verdict are told, and no more turns are played", async () => {
+  const mars = new WorldEngine(await loadWorld(path.join(path.dirname(DEFAULT_CAMPAIGN_DIR), "mars-awakening")));
+  const store = new InMemoryStore();
+  const start = mars.newGame("mars");
+  // Aboard the Kestrel with the whole crew, Hale's canister already thrown out.
+  const aboard: GameState = {
+    ...start,
+    locationId: "kestrel-cabin",
+    visited: ["crew-quarters", "kestrel-cabin"],
+    npcPlaces: { raman: "kestrel-cabin", hale: "kestrel-cabin", tanaka: "kestrel-cabin", reyes: "kestrel-cabin" },
+    hiddenItems: { ...start.hiddenItems, "kestrel-cabin": [] },
+  };
+  await store.commitTurn(aboard, { turn: 1, input: "", events: [], output: [] });
+  const llm = new MockProvider();
+  const session = new SessionController({ world: mars, narrative: new NarrativeEngine(llm, mars.world.rules), store, campaignId: "mars" });
+  await session.start();
+
+  await session.submit("/go launch");
+  const ending = () => session.ending;
+  assert.equal(ending(), undefined, "in orbit, but not home yet");
+  const home = await session.submit("/go earth");
+  assert.equal(ending()?.id, "clean-burn");
+  assert.equal(ending()?.outcome, "victory");
+  assert.match(home.lines.at(-2)!.text, /five of you/);
+  assert.match(home.lines.at(-1)!.text, /^★ Victory: Clean Burn\. The story is over/);
+  assert.equal((await store.load("mars"))?.state.ended, "clean-burn");
+
+  const after = await session.submit("/look");
+  assert.match(after.lines[0].text, /This story is over: Clean Burn/);
+  // Coming back to it, it's still over.
+  const again = new SessionController({ world: mars, narrative: new NarrativeEngine(llm, mars.world.rules), store, campaignId: "mars" });
+  const resumed = await again.start();
+  assert.match(resumed.at(-1)!.text, /^★ Victory: Clean Burn/);
+});
+
+test("the turn doesn't wait for NPCs still deciding: they carry on as they were", async () => {
+  let release!: () => void;
+  const stalled = new Promise<void>((resolve) => (release = resolve));
+  const llm = new MockProvider(async (req) => {
+    if (/do next\?/.test(req.messages.at(-1)!.content)) await stalled;
+    return agents(req) ?? "(narration)";
+  });
+  const session = new SessionController({ world, narrative: new NarrativeEngine(llm, world.world.rules), store: new InMemoryStore(), campaignId: "test", npcAgents: true });
+  await session.start();
+  await session.submit("/go inn");
+  await session.submit("/go out");
+  const ended = await session.submit("/wait");
+  assert.ok(!ended.lines.some((l) => /whittles/.test(l.text)), "Pell hadn't decided, so he did nothing");
+  assert.match(ended.lines.at(-1)!.text, /Turn 4/);
+  release();
+});
+
+test("only a few NPCs decide each turn: those near the player more often, but everyone in their turn", async () => {
+  const llm = new MockProvider((req) => agents(req) ?? "(narration)");
+  const session = new SessionController({ world, narrative: new NarrativeEngine(llm, world.world.rules), store: new InMemoryStore(), campaignId: "few", npcAgents: true, npcDecisions: 1 });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const asked = () => llm.requests.filter((r) => /do next\?/.test(r.messages.at(-1)!.content)).map((r) => (/What does Old Pell do next\?/.test(r.messages.at(-1)!.content) ? "old-pell" : "marta"));
+  await session.start();
+  await settle();
+  assert.deepEqual(asked(), ["old-pell"], "one a turn, and first Pell, in the square with the player");
+  for (let turn = 0; turn < 3; turn++) {
+    await session.submit("/wait");
+    await settle();
+  }
+  assert.equal(asked().length, 4, "one a turn");
+  assert.ok(asked().includes("marta"), "Marta, at the inn, gets her turn too");
+  assert.ok(asked().filter((id) => id === "old-pell").length > asked().filter((id) => id === "marta").length, "Pell, nearer, more often");
 });

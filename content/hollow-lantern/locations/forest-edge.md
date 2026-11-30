@@ -1,5 +1,7 @@
 ---
 name: Edge of the Thornwood
+terrain: forest
+size: medium
 label: Treeline
 exits:
   west: village-square

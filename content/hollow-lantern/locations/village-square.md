@@ -1,5 +1,7 @@
 ---
 name: Brackenford Square
+terrain: street
+size: large
 exits:
   inn: hollow-lantern-inn
   east: forest-edge

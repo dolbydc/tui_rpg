@@ -2,7 +2,8 @@
 // panels down the side. Everything it can do goes through window.rpg (src/electron/preload.cts).
 import { Terminal } from "../node_modules/@xterm/xterm/lib/xterm.mjs";
 import { FitAddon } from "../node_modules/@xterm/addon-fit/lib/addon-fit.mjs";
-import { drawScene, drawSidebar, setUpMapOverlay } from "./panels.js";
+import { drawEnding, drawScene, drawSidebar, setUpEnding, setUpMapOverlay } from "./panels.js";
+import { playMusic } from "./soundtrack.js";
 import { setUpMindsPanel, showActivity, updateMinds } from "./minds.js";
 
 const rpg = window.rpg;
@@ -63,9 +64,12 @@ setUpMapOverlay(() => terminal.focus());
 // The minds open in a window of their own, to watch beside the game.
 setUpMindsPanel(() => rpg.openMinds());
 rpg.onActivity(showActivity);
+rpg.onMusic(playMusic);
+setUpEnding(() => terminal.focus());
 
 rpg.onView((view) => {
   drawScene(view.player);
   drawSidebar(view.player);
+  drawEnding(view.player);
   updateMinds(view.player?.minds);
 });

@@ -1,5 +1,7 @@
 ---
 name: Hollow Lantern Inn's Cellar
+terrain: room
+size: small
 label: Cellar
 exits:
   up: hollow-lantern-inn

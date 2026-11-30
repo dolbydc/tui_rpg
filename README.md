@@ -26,9 +26,14 @@ you go), with the story and the input line beneath it, the terminal UI drawn by
 [xterm.js](https://xtermjs.org); without a picture the story has the whole height. Down the side, the
 map, character (HP, level and experience, stats, time, actions and drive), who's here (with portraits
 when there are some), inventory and quests are panels drawn from the game's view (`src/electron/page.ts`,
-`electron/panels.js`) rather than by the terminal UI. The map shows each place you've been as a card with
-its picture, joined by trails, with exits you haven't taken trailing off to a `?`; click it to open the
-whole level full-size (a click or Esc closes it). Under WSL, `npm run electron` starts Electron on
+`electron/panels.js`) rather than by the terminal UI. The map is a grid map of tiles: each place you've
+been is drawn as what it is (`terrain`, below), a walled room, module or cave sized to the place, a corridor
+running to its ways out, or open ground (cobbles, grass, woods, water, sand) that runs into the open
+ground beside it, with buildings standing on it. Passages join neighbouring places, with a door where one
+goes through a wall (and a padlock on it when it's locked), and exits you haven't taken lead off into
+the fog to a `?`. Click it to open the whole level full-size (a click or Esc closes it). Once you've said
+how your character looks, their portrait (your avatar) is drawn in the campaign's style and shown at the
+bottom right of the picture, framed in gold, and beside your name in the character panel. Under WSL, `npm run electron` starts Electron on
 Wayland (`src/electron/launch.ts`): on WSLg's X11 the mouse pointer goes missing over the window.
 `TUI_RPG_OZONE=x11` keeps X11. The first run downloads Electron
 (`install-electron`). The engine runs in a Node.js process of its own, started with the `node` on the
@@ -86,20 +91,25 @@ is the default route from inside WSL, `ip route | grep default`) and set
 **Start menu.** The game opens on a menu: carry on a saved game, or start a new game of any campaign
 in `content/` (↑↓ or a number to choose, Enter to start, Esc to quit). Each campaign has its own save,
 so starting one doesn't touch another's; starting a new game of a campaign you've saved replaces that
-save, and the menu says so. Two campaigns come with it: **The Hollow Lantern** (a missing lantern in a
-village at the edge of an old wood) and **Those Dark Places** (industrial space horror on a Combine
-mining platform, where a deep bore broke into something and the crew were sealed in with it). `/new` in game goes back to the menu.
+save, and the menu says so. Three campaigns come with it: **The Hollow Lantern** (a missing lantern in a
+village at the edge of an old wood), **Those Dark Places** (industrial space horror on a Combine
+mining platform, where a deep bore broke into something and the crew were sealed in with it) and
+**Mars Awakening** (a near-future thriller on a small Mars research base: something has come up out of
+the lava tubes, and you must get as many of the crew as you can onto the ascent vehicle without letting
+it, or anyone carrying it, come too; it can be won or lost, in several ways). `/new` in game goes back to the menu.
 
 In game, type anything to act, or use `/look`, `/search [where]`, `/go <exit>`, `/take <item>`,
-`/drop <item>`, `/give <item> to <name>`, `/talk <name> <message>`, `/wait`, `/new`, `/help`, `/quit` (Esc also quits).
+`/drop <item>`, `/give <item> to <name>`, `/talk <name> <message>`, `/unlock <exit>`, `/lock <exit>`, `/wait`, `/new`, `/help`, `/quit` (Esc also quits).
 ↑/↓ and PgUp/PgDn scroll back through the story (the mouse wheel too, in the window); taking a turn returns to
 the newest.
 Progress autosaves after every action and resumes on the next launch. `/memories <name>` shows what an
 NPC remembers (a debug aid).
 
-Each turn the player has **3 actions**. Moving, talking, taking, giving and anything else
+Each turn the player has **3 actions**. Talking, taking, giving and anything else
 (attacking, searching…) cost one; looking around is free; `/wait` (or "I wait") spends what's
-left. When the actions run out the turn ends: NPCs move on along their routines and may talk among
+left. Leaving a place spends what's left too, so you arrive somewhere with a fresh turn's actions
+to spend there; travelling several places along known paths takes a whole turn for each step after
+the first. When the actions run out the turn ends: NPCs move on along their routines and may talk among
 themselves. The sidebar shows the turn and the actions left (`●●○`).
 
 **Rolls.** Risky attempts are settled by rolling 2d6, keeping the best die, and adding a stat bonus. The interpreter flags an action as
@@ -138,9 +148,12 @@ later: an NPC who was lied to, pushed or tricked works out what really happened 
 that place, and the place stays changed ("Changed: …" in its description). Rules are in
 `src/world/checks.ts`.
 
-**New characters.** A new game asks for a name, pronouns, and a share of 10 points among the stats
-(each 1–6, named by the campaign), then begins. `/cancel` backs out, to the game you were playing or
-to the menu.
+**New characters.** A new game asks for a name, pronouns, how they look (a sentence or two, for
+their portrait, or `skip`), and a share of 10 points among the stats (each 1–6, named by the
+campaign), then begins. `/cancel` backs out, to the game you were playing or to the menu.
+`/appearance <description>` changes how your character looks at any time (it costs no action, and
+their portrait is drawn again); `/appearance` alone shows it, and `/appearance none` clears it.
+Portraits of the player are kept per description in `data/art/<campaign>/players/`.
 
 Completing a quest (its `done` conditions, below) pays its **reward**: items and experience.
 Experience is spent with `/levelup <stat>`: reaching level n+1 costs 100 × n XP and raises that stat
@@ -184,7 +197,16 @@ skips it, a new action cuts it off, and `/voice` toggles it. Voices: `af_heart`,
 own instead, or `music: none` for silence there. It loops quietly under the voice through the same
 system players (`src/voice/music.ts`), carries on while you stay put, and changes as you move;
 `/music` toggles it. WAV plays everywhere; MP3 plays on macOS and Windows, and on Linux through
-paplay or pw-play with a recent libsndfile; Ogg and FLAC play on Linux and (FLAC) macOS.
+paplay or pw-play with a recent libsndfile; Ogg and FLAC play on Linux and (FLAC) macOS. In the
+Electron window the page plays it instead (`electron/soundtrack.js`), looping without a gap and
+cross-fading from one place's track to the next as you move. Mars Awakening's ambient tracks are
+synthesised from scratch by `npm run ambient` (`scripts/ambient.mjs`): drones, filtered noise,
+drips and beeps, each a seamless 24-second loop.
+
+**Endings.** A campaign can be won or lost. Its `endings` (in `world.md`) are tried after every
+action, and the first whose conditions all hold ends it: the epilogue is told, the verdict
+(★ Victory or ✗ Defeat) follows, the quest panel shows it, and the Electron window lays it across the
+picture (a click folds it to a banner). After that no more turns are played; `/new` begins again.
 
 **Travel.** Going to a place you've already been (`/go cellar`, "head back to the Thornwood")
 walks the shortest path through places you've visited, one action per step, carrying on into the
@@ -209,6 +231,7 @@ a box's border marks stairs up or down.
 |---|---|---|
 | `TUI_RPG_LLM` | `ollama` | `mock` runs without a model |
 | `OLLAMA_URL` / `OLLAMA_MODEL` | `http://localhost:11434` / `gemma4:12b` | |
+| `OLLAMA_NUM_CTX` | `16384` | The model's context window, in tokens. Ollama's own default, 4096, is smaller than an NPC's dialogue prompt and silently drops much of it: they forget who they are and loop, or are cut off mid-sentence. Lower it only to save GPU memory |
 | `TUI_RPG_STORAGE` | `sqlite` | `memory` saves nothing |
 | `TUI_RPG_DB` | `data/tui_rpg.db` | the SQLite file |
 | `TUI_RPG_CONTENT_DIR` | `content` | the folder of campaigns the menu offers, one folder each |
@@ -222,7 +245,8 @@ a box's border marks stairs up or down.
 | `TUI_RPG_COMFY_MODEL` | `moss` | `zimage` draws with Z-Image-Turbo |
 | `TUI_RPG_ART_DIR` | `data/art` | where drawn pictures are kept |
 | `TUI_RPG_CUTOUT_MODEL` | `onnx-community/BiRefNet_lite-ONNX` | the background-removal model portraits are cut out with, or `off` |
-| `TUI_RPG_NPC_AGENTS` | `on` | `off`: NPCs only follow their routines, instead of deciding each turn what to do (one model call per NPC per turn) |
+| `TUI_RPG_NPC_AGENTS` | `on` | `off`: NPCs only follow their routines, instead of deciding each turn what to do |
+| `TUI_RPG_NPC_DECISIONS` | `2` | how many NPCs decide what to do each turn, at most (those near you first, then whoever has waited longest); the rest keep to their routines. Lower it to spare a slow machine, raise it for a livelier world |
 
 ## Architecture
 
@@ -289,8 +313,8 @@ to describe it again: only what's different (a fire, a smashed console, things g
 or gone, night fallen since), or that nothing has changed. `/go` prints the same: the place's name, what's
 changed, who and what's here, and the way out.
 
-**NPCs with minds of their own.** With `TUI_RPG_NPC_AGENTS` on (the default, with Ollama), each NPC
-decides every turn what to do next, by the language model: from their persona, goals, knowledge and
+**NPCs with minds of their own.** With `TUI_RPG_NPC_AGENTS` on (the default, with Ollama), NPCs
+decide what to do next by the language model, a couple each turn (`TUI_RPG_NPC_DECISIONS`): from their persona, goals, knowledge and
 memories, where they are, who's there and where their routine would have them (`src/world/agency.ts`,
 `agentMessages` in `src/narrative/prompts.ts`). They can stay and go about their business, go somewhere
 (up to three places a turn), go looking for the player, seek out someone where they are to talk (that
@@ -298,8 +322,11 @@ pair's exchange goes first), or change their place for good: barricade a door, s
 console. A companion can choose to leave the player. Everyone else at the place with perception 3 or
 more sees what they do and remembers it, so it spreads as gossip; the player sees it if they're there,
 and finds what's changed when they're next at the place. Someone who goes elsewhere leaves their routine
-until they choose to go back. The decisions are made one NPC at a time while the player plays the turn,
-so they rarely hold it up; if the model is slow, the turn's last action waits for them. The person the
+until they choose to go back. Those near the player decide first, then whoever has gone longest without; the rest
+keep to their routines that turn. The decisions are made in the background, one at a time, and only while
+the player isn't waiting on the model (`src/llm/gate.ts`): a player's action that needs the model cancels
+an NPC's call under way, which is tried again once the player has their answer. The turn never waits for
+them: whoever has decided when it ends acts, and anyone still thinking carries on as they were. The person the
 player is talking with doesn't decide anything while they talk.
 
 The world engine is pure and deterministic, so it's tested directly. The narrative engine is tested
@@ -316,7 +343,10 @@ name is its id, and its save's. (Saves from before the menu, under the id `defau
   optionally level and xp), `music` (an audio file's path from the campaign folder, e.g.
   `music: music/hum.mp3`; optional), `art_style` (how drawn pictures of its places should look, e.g.
   `"Painterly dark-fantasy concept art: moody, soft volumetric light"`; optional), `art_detail` (`simple` for pictures of a
-  few bold shapes with little fine detail, or `detailed`, the default; optional) and quests; the body is the intro. Each quest has a definition of done
+  few bold shapes with little fine detail, or `detailed`, the default; optional), `known_npcs` (who the player knows by
+  name from the start: `all` or a list of NPC ids; optional, by default nobody), `known_to_npcs` (the other way
+  round: which NPCs know the player's name from the start, in the same form; Mars Awakening's crew all do), quests
+  and endings; the body is the intro. Each quest has a definition of done
   (`done`) the world engine checks after every action, and a `reward`:
 
   ```yaml
@@ -333,15 +363,56 @@ name is its id, and its save's. (Saves from before the menu, under the id `defau
   ```
 
   Conditions: `have: <item>` (carrying it), `gave: {item, to: <npc>}`, `at: <location>`,
-  `visited: <location>`, `knows: <npc>` (has learned their name), `completed: <quest>`. A quest
+  `visited: <location>`, `knows: <npc>` (has learned their name), `completed: <quest>`,
+  `with: <npc>` (they're where the player is), `npc_at: {npc, at: <location>}`, `present: <item>`
+  (carried, lying where the player is, or hidden there), `after: "day 2 06:00"`, and to combine
+  them, `not: <condition>`, `any: [<conditions>]` and `at_least: {count: 3, of: [<conditions>]}`. A quest
   with `starts:` (same conditions) stays hidden until they hold, then begins and restores the
   player's drive; without it, a quest is active from the start. Item names ignore case, articles
   and plurals. Unknown locations and NPCs are rejected at load.
+
+  `endings` say how the campaign is won or lost, tried in order after every action; the first whose
+  `when` all holds ends it (see `content/mars-awakening/world.md`):
+
+  ```yaml
+  endings:
+    - id: it-rides-home
+      title: It Rides Home
+      outcome: defeat            # or victory
+      when:
+        - at: homeward
+        - any: [{ with: okonkwo }, { present: specimen canister }]
+      text: >-
+        The epilogue, told when it ends.
+  ```
 - `rules.md`: tone and rules for the narrator.
 - `locations/<id>.md`: name, exits (`name: location-id`) and items; the body is the description.
   An item written with a count (`12 crates`) is a pile: "take a crate" takes one and leaves
   `11 crates`, "take the crates" takes the lot, and piles of the same thing merge in the inventory
   and wherever things are put down.
+  Optional `locks` put a lock on a door, by the exit it's on; it bars the way back from the other
+  side too. The engine doesn't care what a lock is, so each campaign writes its own: an old iron lock
+  and key in The Hollow Lantern, a Combine maglock in Those Dark Places, a magnetic seal on Mars, and a
+  far-future campaign could use a force field:
+
+  ```yaml
+  locks:
+    down:
+      describe: a heavy oak trapdoor shut with an old iron lock   # how it's told, in the world's style
+      locked: true               # at the start (the default)
+      key: iron cellar key       # carrying it opens and shuts it from either side, and walking through opens it
+      check: { stat: might, why: wrench the old iron lock off }   # optional: forcing, picking or hacking it
+      holders: [marta]           # NPCs who can open it themselves
+  ```
+
+  A lock without a `key` works freely from its own side (a bolt, a door panel) and never from the
+  other, unless it has a `check`: that's how Ares Gate's quarantine cell holds whoever is sealed in it.
+  `/unlock <exit>` and `/lock <exit>` (or saying so) work them; a locked way shows in the scene's exits
+  and as a padlock on the Electron map. NPCs go round doors locked to them, unless they hold the lock
+  or have been given its key; companions come through with the player.
+  Optional `carries: [launch]` names exits that take everyone and everything along: going through
+  one, the NPCs there (not only companions) and every item lying or hidden there go too, as aboard a
+  ship that launches. NPCs never take those exits by themselves.
   Optional `arrival_check: {stat: wits, why: keep their nerve among the hanged men}` makes the
   player roll on first arriving (`why` reads after "trying to").
   Optional `music` plays here instead of the world's (`music: none` is silence). A music file
@@ -350,6 +421,13 @@ name is its id, and its save's. (Saves from before the menu, under the id `defau
   shown beside the game in the Electron window while the player is there; the terminal ignores it. An
   NPC's file can have one too, shown while they're with the player. Like music, a missing file stops
   the campaign loading.
+  A description, the intro or an ending's text can name the player: `{name}` is their full name and
+  `{surname}` the last word of it, and `{NAME}`/`{SURNAME}` in capitals (Mars Awakening's whiteboard says
+  `{SURNAME} TO JOIN`). Pictures are drawn once for everyone, so they see "someone" instead.
+  Optional `art` says what a drawn picture of the place must show (e.g. `art: "a ground-based habitat
+  module on Mars, square-cornered doors, a window onto the red plain"`): it goes into the image prompt as
+  written, at the front where it weighs most, and only there; the narrator never sees it. Say what should be there,
+  not what shouldn't: image models tend to draw whatever a prompt names, even after "no".
   `hidden_items` are items not visible until the player searches (`/search [where]`, or "I look
   behind the crates", "I dig…"); searching costs an action, and a found item lies in plain sight to
   be taken. Each is a name, or:
@@ -373,6 +451,11 @@ name is its id, and its save's. (Saves from before the menu, under the id `defau
   cell next to it on the same level (north, east, south, west). Optional `map: {x: 0, y: -1, z: -1}`
   pins a place (x grows east, y south, z is the level: 0 the ground, negative below), and `label` (8 characters at most) names it on the map; by default it's
   the name, shortened.
+  Optional `terrain` says what the place is like on the Electron grid map: walled `room`, `corridor`,
+  `metal` (a module, deck or ship) or `rock` (a cave or tunnel), or open `street`, `grass`, `forest`,
+  `water` or `sand`. `size` (`small`, `medium` or `large`) is how much of its square of the grid a walled
+  place fills. Without them they're guessed from the name and description ("a muddy square" is a large
+  street; "a cramped cabin", a small room); the campaigns here all say.
 - `npcs/<id>.md`: name, location and the traits below; the body is the persona the NPC is played from.
 
 ### NPCs: memory and gossip

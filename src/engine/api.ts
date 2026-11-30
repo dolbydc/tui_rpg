@@ -2,11 +2,11 @@
 // plain data that survives JSON, so a frontend can drive an engine in the same process (LocalGame) or in
 // another one (RemoteGame, over host.ts). Frontends import from here, not from the engine's internals.
 import type { Activity, Character, LogLine, MapView, Quest } from "../domain/types.js";
-import type { Minds, PlayerStatus, TurnResult } from "../game/session.js";
+import type { EndingView, Minds, PlayerStatus, TurnResult } from "../game/session.js";
 import type { SaveSummary } from "../storage/store.js";
 
-export type { Activity, Character, GridPosition, LogLine, MapCell, MapView, Quest, TimeOfDay } from "../domain/types.js";
-export type { Minds, PlayerStatus, TurnResult } from "../game/session.js";
+export type { Activity, AreaSize, Character, GridPosition, LogLine, MapCell, MapView, Quest, Terrain, TimeOfDay } from "../domain/types.js";
+export type { EndingView, Minds, PlayerStatus, TurnResult } from "../game/session.js";
 export type { SaveSummary } from "../storage/store.js";
 
 /** A campaign on offer at the start menu. */
@@ -56,6 +56,13 @@ export interface PlayerView {
   quests: Quest[];
   map: MapView;
   status: PlayerStatus;
+  /** How the campaign ended, won or lost, once it has: it's over, and no more turns are played. */
+  ending?: EndingView;
+  /**
+   * The player's own portrait, once they've said how their character looks (character.appearance) and pictures are
+   * drawn: `image` once it's drawn, `drawing` while it's on its way.
+   */
+  avatar?: { image?: string; drawing?: boolean };
 }
 
 export interface GameView {
@@ -121,3 +128,4 @@ export interface Game {
 
 export { formatBonus, statBonus } from "../world/checks.js";
 export { clock } from "../world/time.js";
+export { isOpen } from "../world/terrain.js";

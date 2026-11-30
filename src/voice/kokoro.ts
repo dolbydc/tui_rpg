@@ -124,11 +124,11 @@ export class KokoroSpeaker implements Speaker {
   }
 
   /** Undefined if the worker couldn't say it (an unknown voice, odd text): that line is skipped. */
-  private synthesize(worker: Worker, { text, voice }: Utterance, generation: number): Promise<Audio | undefined> {
+  private synthesize(worker: Worker, { text, voice, speed }: Utterance, generation: number): Promise<Audio | undefined> {
     const id = this.nextId++;
     return new Promise((resolve) => {
       this.waiting.set(id, resolve);
-      worker.postMessage({ id, text, voice, generation });
+      worker.postMessage({ id, text, voice, generation, ...(speed !== undefined && { speed }) });
     });
   }
 
@@ -188,7 +188,7 @@ import(workerData.kokoro).then(({ KokoroTTS }) => KokoroTTS.from_pretrained(work
     let queue = Promise.resolve();
     // Requests from before the last stop are dropped unsaid.
     let current = 0;
-    parentPort.on("message", ({ id, text, voice, generation, stop }) => {
+    parentPort.on("message", ({ id, text, voice, generation, stop, speed }) => {
       if (stop !== undefined) {
         current = stop;
         return;
@@ -196,7 +196,7 @@ import(workerData.kokoro).then(({ KokoroTTS }) => KokoroTTS.from_pretrained(work
       queue = queue.then(async () => {
         if (generation < current) return parentPort.postMessage({ id, error: "stopped" });
         try {
-          const audio = await tts.generate(text, { voice });
+          const audio = await tts.generate(text, speed === undefined ? { voice } : { voice, speed });
           const samples = new Float32Array(audio.audio);
           parentPort.postMessage({ id, samples, rate: audio.sampling_rate }, [samples.buffer]);
         } catch (err) {
@@ -219,17 +219,38 @@ function startWorker(): Worker {
   });
 }
 
+/** Titles before a name, as they're said: their full stop would otherwise end the sentence, and the voice pause. */
+const TITLES: Record<string, string> = {
+  Dr: "Doctor",
+  Mr: "Mister",
+  Mrs: "Missus",
+  Ms: "Miz",
+  Prof: "Professor",
+  Capt: "Captain",
+  Cmdr: "Commander",
+  Lt: "Lieutenant",
+  Sgt: "Sergeant",
+  Col: "Colonel",
+  Gen: "General",
+  Rev: "Reverend",
+};
+
+/** "Dr. Tanaka" → "Doctor Tanaka": an abbreviated title before a name, spelled out. */
+export function spokenTitles(text: string): string {
+  return text.replace(/\b(Dr|Mrs|Mr|Ms|Prof|Capt|Cmdr|Lt|Sgt|Col|Gen|Rev)\.(?=\s+\p{Lu})/gu, (_, title: string) => TITLES[title]);
+}
+
 /**
  * Kokoro reads a sentence or two at a time best; long narration is split so it starts sooner, too. Each
  * line of text (a heading, "Exits: …", "People here: …") ends in a full stop, so it's spoken as one, and a
  * pause.
  */
 export function sentences(utterance: Utterance): Utterance[] {
-  return utterance.text.split(/\n+/).flatMap((line) => {
+  return spokenTitles(utterance.text).split(/\n+/).flatMap((line) => {
     const text = line.trim();
     if (!/\w/.test(text)) return [];
     const ended = /[.!?…]["”’)]*$/.test(text) ? text : `${text}.`;
     const parts = (ended.match(/[^.!?…]+[.!?…]+["”’)]*/g) ?? [ended]).map((p) => p.trim()).filter((p) => /\w/.test(p));
-    return parts.map((part, i): Utterance => ({ ...utterance, text: part, ...(i === parts.length - 1 ? { pause: LINE_PAUSE } : {}) }));
+    return parts.map((part, i): Utterance => ({ ...utterance, text: part, ...(i === parts.length - 1 ? { pause: Math.max(LINE_PAUSE, utterance.pause ?? 0) } : {}) }));
   });
 }

@@ -33,8 +33,10 @@ Reply with only a JSON object in one of these shapes:
 {"kind":"talk","npc":"...","message":"..."}  - the player speaks to someone; npc is the person they are speaking TO, copied exactly as the scene lists them (name or description, not a paraphrase), not someone they are asking about (if the player addresses no one in particular, whoever would most naturally answer, e.g. the host of the place), message is what the player says
 {"kind":"drop","item":"..."}  - the player puts down, drops, leaves or sets out one of their inventory items here (add a check only if placing it just so is genuinely tricky, like stacking crates neatly)
 {"kind":"give","item":"...","npc":"..."}  - the player hands one of their inventory items to someone in the scene; npc copied exactly as the scene lists them
-{"kind":"lead","npc":"..."}  - the player asks someone in the scene to come along with them, or takes them along (helps them up and out, escorts, carries, rescues them); npc copied exactly as the scene lists them
+{"kind":"lead","npc":"..."}  - the player asks someone in the scene to come along with them, or takes them along (helps them up and out, escorts, carries, rescues them); npc copied exactly as the scene lists them. This is "lead", not "talk", however it's put ("come with me", "join me", "let's head back", "you need to come back with me", "follow me") and even mid-conversation; if they ask several people at once, pick the first one named
 {"kind":"dismiss","npc":"...","to":"..."}  - the player parts from someone travelling with them: tells them to wait or stay here, or sends them off somewhere; to is the place they're sent, if one is named (leave it out to have them stay here)
+{"kind":"unlock","exit":"..."}  - the player unlocks, opens, picks, forces, hacks or breaks a locked way out (a locked door, gate, hatch, force field); exit is that exit's name as the scene lists it
+{"kind":"lock","exit":"..."}  - the player locks or seals one of the scene's exits behind them or someone; exit is that exit's name
 {"kind":"wait"}  - the player waits, rests or lets time pass without doing anything
 {"kind":"sleep"}  - the player goes to sleep for the night
 {"kind":"search","where":"..."}  - the player searches, digs, feels around, or looks behind, under or inside something for what's hidden; where is the spot, if they name one (leave it out for a general search). Glancing around is "look", not "search"
@@ -57,7 +59,9 @@ Example, with an innkeeper and an old man in the scene:
 "I tell the innkeeper I'm the magistrate's nephew, so she'd better talk" → {"kind":"talk","npc":"the innkeeper","message":"I'm the magistrate's nephew, so you'd better talk.","check":{"stat":"charisma","why":"pass themselves off as the magistrate's nephew","target":"the innkeeper"}}
 "I sneak past the old man into the inn" → {"kind":"move","direction":"inn","check":{"stat":"grace","why":"slip past the old man unseen","stealth":true}}
 "Old man, come with me to the inn" → {"kind":"lead","npc":"the old man"}
+"Marta, we have to get back to the inn, you need to come with me" → {"kind":"lead","npc":"Marta"}
 "Wait here for me, Marta" → {"kind":"dismiss","npc":"Marta"}
+"I pick the lock on the cellar door" → {"kind":"unlock","exit":"down"}
 "I shove the old man off the well" → {"kind":"act","action":"shove the old man off the well","check":{"stat":"might","why":"shove the old man off the well","target":"the old man"}}`,
     },
     {
@@ -113,7 +117,7 @@ export function dialogueMessages(
   const known = (share: ShareLevel) => npc.knowledge.filter((k) => k.share === share).map((k) => k.fact);
   const pronouns = scene.character.pronouns;
   const who = player.name
-    ? `${player.name} (${pronouns}), the stranger in town. "The stranger" in your memories is ${player.name}.`
+    ? `${player.name} (${pronouns}), the player character, whom you know by name: call them ${player.name}, never "the stranger". "The stranger" in your memories is ${player.name}.`
     : `a stranger in town (${pronouns}) whose name you don't know: never call them by a name. "The stranger" in your memories is this person.`;
   return [
     {
@@ -122,7 +126,7 @@ export function dialogueMessages(
 
 ${npc.persona}
 ${npc.speech ? `
-How you speak (every word you say must sound like this; any example lines show the sound only, never say them):
+How you speak (every word you say must sound like this; any example lines show the sound only, never say them; any pet phrases or forms of address are habits to use now and then, at most one in a reply and often none, never the same one twice running, and never to open every reply):
 ${npc.speech}
 ` : ""}
 Your goals:
@@ -166,7 +170,7 @@ Example of the form: "Well now." *${capitalize(npc.epithet)} sets down a cup.* "
 Recent events:
 ${formatRecent(recent)}
 
-The stranger says to you: "${message}"${swayed}`,
+${player.name ?? "The stranger"} says to you: "${message}"${swayed}`,
     },
   ];
 }

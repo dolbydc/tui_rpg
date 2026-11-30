@@ -15,6 +15,7 @@ import {
   narrationMessages,
   type DialoguePlayer,
 } from "./prompts.js";
+import { ModelGate } from "../llm/gate.js";
 import { repeated } from "./repetition.js";
 
 const NOTHING_RECALLED: Recollection = { talked: [], saw: [], heard: [] };
@@ -38,6 +39,11 @@ export interface NarrationRequest {
   player?: DialoguePlayer;
 }
 
+/** A call nobody's waiting on, made in the background; `signal` gives up on it. */
+interface Background {
+  signal?: AbortSignal;
+}
+
 /**
  * Turns free text into intents and outcomes into prose. It reads state but never changes it:
  * the world engine has already decided what happened before narration runs.
@@ -46,6 +52,8 @@ export class NarrativeEngine {
   private readonly llm: LlmProvider;
   private readonly rules: string;
   private calls = 0;
+  /** The model, shared fairly: the player's calls first, the NPCs' in the background. */
+  private readonly gate = new ModelGate();
 
   /** `onActivity` hears each call to the model as it starts and ends, and whose it is. */
   constructor(
@@ -58,14 +66,18 @@ export class NarrativeEngine {
   }
 
   /** A call to the model on `agent`'s behalf, told of as it starts and ends. */
-  private async ask(agent: string, task: string, request: CompletionRequest): Promise<string> {
-    const call = ++this.calls;
-    this.onActivity?.({ type: "thinking", call, agent, task, phase: "start" });
-    try {
-      return await this.llm.complete(request);
-    } finally {
-      this.onActivity?.({ type: "thinking", call, agent, task, phase: "end" });
-    }
+  private async ask(agent: string, task: string, request: CompletionRequest, background?: Background): Promise<string> {
+    const asking = async (signal?: AbortSignal) => {
+      const call = ++this.calls;
+      this.onActivity?.({ type: "thinking", call, agent, task, phase: "start" });
+      try {
+        return await this.llm.complete(signal ? { ...request, signal } : request);
+      } finally {
+        this.onActivity?.({ type: "thinking", call, agent, task, phase: "end" });
+      }
+    };
+    // The player's calls go first; anyone else's waits its turn, one at a time.
+    return background ? this.gate.background(asking, background.signal) : this.gate.foreground(() => asking());
   }
 
   /** `partner` is the NPC the player is mid-conversation with, if any. */
@@ -134,8 +146,11 @@ export class NarrativeEngine {
     return text("narration") && text("lasting") ? { narration: text("narration"), lasting: text("lasting") } : undefined;
   }
 
-  /** What an NPC does next, from their goals and their situation; undefined if the model's answer makes no sense. */
-  async plan(view: Situation): Promise<NpcPlan | undefined> {
+  /**
+   * What an NPC does next, from their goals and their situation; undefined if the model's answer makes no sense.
+   * Nobody waits on it, so it's asked in the background, behind anything the player wants; `signal` gives up.
+   */
+  async plan(view: Situation, signal?: AbortSignal): Promise<NpcPlan | undefined> {
     const raw = await this.ask(view.npc.id, "deciding what to do next", {
       messages: agentMessages(this.rules, view),
       json: {
@@ -150,7 +165,7 @@ export class NarrativeEngine {
         required: ["action", "doing"],
       },
       temperature: 0.7,
-    });
+    }, { signal });
     return parsePlan(raw, view);
   }
 
@@ -338,6 +353,11 @@ function parseKind(data: Record<string, unknown> | undefined, input: string): In
       const npc = text("npc");
       const to = text("to");
       return npc ? { kind: "dismiss", npc, ...(to && { to }) } : fallback;
+    }
+    case "unlock":
+    case "lock": {
+      const exit = text("exit") ?? text("direction");
+      return exit ? { kind: data.kind, exit } : fallback;
     }
     case "drop": {
       const item = text("item");

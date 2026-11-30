@@ -1,5 +1,7 @@
 ---
 name: Hydroponics Bay C
+terrain: metal
+size: medium
 label: Shrine
 exits:
   out: concourse

@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { Activity } from "../domain/types.js";
 import type { LlmProvider } from "../llm/provider.js";
@@ -45,6 +45,8 @@ export async function listCampaigns(contentDir: string): Promise<CampaignInfo[]>
 export interface LibraryOptions {
   /** NPCs decide for themselves (see SessionDeps). */
   npcAgents?: boolean;
+  /** How many NPCs decide each turn, at most (see SessionDeps). */
+  npcDecisions?: number;
   /** Hears the game's minds at work: model calls, and what passes between them. */
   onActivity?: (activity: Activity) => void;
 }
@@ -58,10 +60,11 @@ export interface OpenCampaign {
 
 /**
  * The campaigns on offer and their saved games. A campaign is loaded the first time it's opened, and kept:
- * going back to the menu and choosing it again carries on with the same session.
+ * going back to the menu and choosing it again carries on with the same session, unless its files have been
+ * edited since, when it's loaded afresh (and carries on from its save, where everything already is).
  */
 export class CampaignLibrary {
-  private readonly open = new Map<string, OpenCampaign>();
+  private readonly open = new Map<string, OpenCampaign & { edited: number }>();
 
   constructor(
     readonly campaigns: CampaignInfo[],
@@ -88,10 +91,11 @@ export class CampaignLibrary {
   }
 
   async get(id: string): Promise<OpenCampaign> {
-    const already = this.open.get(id);
-    if (already) return already;
     const info = this.campaigns.find((c) => c.id === id);
     if (!info) throw new Error(`No campaign "${id}"`);
+    const edited = await lastEdited(info.dir);
+    const already = this.open.get(id);
+    if (already && already.edited >= edited) return already;
     const world = new WorldEngine(await loadWorld(info.dir));
     const session = new SessionController({
       world,
@@ -99,10 +103,22 @@ export class CampaignLibrary {
       store: this.store,
       campaignId: info.id,
       npcAgents: this.options.npcAgents,
+      npcDecisions: this.options.npcDecisions,
       onActivity: this.options.onActivity,
     });
-    const opened = { info, world, session };
+    const opened = { info, world, session, edited };
     this.open.set(id, opened);
     return opened;
   }
+}
+
+/** When anything in a campaign's folder was last changed (ms since the epoch). */
+async function lastEdited(dir: string): Promise<number> {
+  let latest = 0;
+  for (const entry of await readdir(dir, { withFileTypes: true, recursive: true })) {
+    if (!entry.isFile()) continue;
+    const { mtimeMs } = await stat(path.join(entry.parentPath, entry.name));
+    latest = Math.max(latest, mtimeMs);
+  }
+  return latest;
 }

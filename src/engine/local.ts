@@ -1,6 +1,6 @@
 import type { WorldDefinition } from "../domain/types.js";
 import type { Cutouts } from "../art/cutout.js";
-import type { Illustrator, Subject } from "../art/illustrator.js";
+import { avatarOf, type Illustrator, type Subject } from "../art/illustrator.js";
 import type { CampaignLibrary, OpenCampaign } from "../game/campaigns.js";
 import type { SessionController } from "../game/session.js";
 import { npcLabel } from "../narrative/describe.js";
@@ -65,7 +65,12 @@ export class LocalGame implements Game {
     if (this.current?.info.id !== campaignId || !this.current.session.playing) return;
     const view = this.view();
     const player = view.player;
-    const shown = subject.kind === "place" ? player?.place.id === subject.id : player?.people.some((p) => p.id === subject.id);
+    const shown =
+      subject.kind === "place"
+        ? player?.place.id === subject.id
+        : subject.kind === "player"
+        ? player?.avatar !== undefined
+        : player?.people.some((p) => p.id === subject.id);
     // A place drawn elsewhere still changes the map, which shows it.
     if (shown || subject.kind === "place") this.emit({ kind: "view", view });
   }
@@ -117,6 +122,12 @@ export class LocalGame implements Game {
       else if (illustrator.pending(info.id, subject)) target.drawing = true;
     };
     draw({ kind: "place", id: player.place.id }, player.place);
+    // The player's own portrait, once they've said how they look: drawn after the place, before anyone else.
+    const avatar = avatarOf(player.character);
+    if (avatar) {
+      player.avatar = {};
+      draw(avatar, player.avatar);
+    }
     for (const person of player.people) draw({ kind: "person", id: person.id }, person);
     cut();
     // Portraits of minds elsewhere are shown if they've been drawn, but not drawn for that.
@@ -157,6 +168,7 @@ export function viewOf(session: SessionController, minds = false): GameView {
       quests: scene.quests.filter((q) => q.status !== "pending"),
       map: session.map,
       status: session.status,
+      ...(session.ending && { ending: session.ending }),
     },
     ...(minds && { minds: session.minds }),
   };
