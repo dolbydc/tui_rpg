@@ -1,5 +1,7 @@
 ---
 name: Dock Three
+terrain: metal
+size: large
 label: Dock
 exits:
   in: concourse

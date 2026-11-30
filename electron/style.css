@@ -1,0 +1,1207 @@
+:root {
+  --bg: #16161e;
+  --panel: #1d1e2c;
+  --panel-border: #2a2c40;
+  --text: #c0caf5;
+  --muted: #7a82a8;
+  --faint: #3b3f5c;
+  --accent: #7dcfff;
+  --player: #e0af68;
+  --good: #9ece6a;
+  --bad: #f7768e;
+  --drive: #bb9af7;
+  --sidebar: 320px;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  overflow: hidden;
+}
+
+body {
+  display: flex;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.muted {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* --- The picture over the story ------------------------------------------------------------- */
+
+#story {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#scene {
+  position: relative;
+  flex: 0 0 auto;
+  height: clamp(220px, 60vh, 760px);
+  background: #11121a;
+  overflow: hidden;
+}
+
+#scene-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: opacity 0.6s ease;
+}
+
+#scene.drawing #scene-image {
+  opacity: 0;
+}
+
+/* Waiting for its picture: a gently moving sheen where it will be. */
+#scene.drawing::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, #1b1c2a 30%, #262840 50%, #1b1c2a 70%);
+  background-size: 200% 100%;
+  animation: sheen 1.8s linear infinite;
+}
+
+@keyframes sheen {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+#scene-caption {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 40px 20px 14px;
+  background: linear-gradient(transparent, rgb(10 11 18 / 0.85));
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+#scene-name {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.6);
+}
+
+#scene-drawing {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+#scene:not(.drawing) #scene-drawing {
+  display: none;
+}
+
+#terminal {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* The padding goes on xterm's own element: the fit addon takes that off the space it fills. On the
+   container, it was counted as room for rows, and the last row (the input line) fell off the bottom. */
+#terminal .xterm {
+  height: 100%;
+  padding: 6px 8px;
+}
+
+/* xterm's I-beam pointer is a thin dark line, all but invisible on a dark page (under WSLg especially). */
+#terminal .xterm,
+#terminal .xterm-screen,
+#terminal .xterm-viewport {
+  cursor: default;
+}
+
+/* --- Panels down the side ------------------------------------------------------------------- */
+
+#sidebar {
+  width: var(--sidebar);
+  flex-shrink: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #13131b;
+  border-left: 1px solid var(--panel-border);
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.panel h2 {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.list li {
+  padding: 3px 0;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.list li:last-child {
+  border-bottom: none;
+}
+
+.list .empty {
+  color: var(--muted);
+  border: none;
+}
+
+#quests li.done {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+#quests li::before {
+  content: "•";
+  color: var(--accent);
+  margin-right: 8px;
+}
+
+#quests li.done::before {
+  content: "✓";
+  color: var(--good);
+}
+
+/* Map: a grid of tiles, each place drawn as what it is (a room, a corridor, open ground); where you are glows. */
+
+#map-panel {
+  cursor: pointer;
+}
+
+#map-panel:hover {
+  border-color: #3a3e5c;
+}
+
+.hint {
+  float: right;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+#map-panel:hover .hint,
+#map-overlay .hint {
+  opacity: 1;
+}
+
+#map,
+#full-map {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  height: auto;
+}
+
+.map-ground {
+  fill: #151622;
+}
+
+/* A place's name, over its floor, with a dark halo to read against any ground. */
+.map-label {
+  font: 600 14px system-ui, sans-serif;
+  text-anchor: middle;
+  fill: #d6dbf5;
+  stroke: rgb(10 11 18 / 0.85);
+  stroke-width: 3px;
+  paint-order: stroke;
+  pointer-events: none;
+}
+
+.here .map-label {
+  fill: var(--accent);
+  font-weight: 700;
+}
+
+/* You, where you are. */
+.map-me {
+  fill: var(--player);
+  stroke: #1a1307;
+  stroke-width: 2;
+}
+
+.here-glow {
+  fill: var(--player);
+  opacity: 0.3;
+  animation: glow 2.4s ease-in-out infinite;
+}
+
+@keyframes glow {
+  50% {
+    opacity: 0.08;
+  }
+}
+
+/* Others here with you: their initial, or "?". */
+.map-person {
+  fill: #1d1e2c;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.map-person-mark {
+  font: 700 10px system-ui, sans-serif;
+  text-anchor: middle;
+  fill: var(--accent);
+}
+
+/* The edge of a stretch of open ground, where it meets the next. */
+.map-edge {
+  fill: none;
+  stroke: rgb(255 255 255 / 0.16);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 5;
+}
+
+/* A door across a passage: wood, or a metal hatch. */
+.map-door {
+  fill: #a87a45;
+  stroke: #2b1d12;
+  stroke-width: 1;
+}
+
+.map-door.metal {
+  fill: #9aa8ba;
+  stroke: #1a2230;
+}
+
+.item-dot {
+  fill: #f0c75e;
+  stroke: rgb(14 15 24 / 0.9);
+  stroke-width: 1.2;
+}
+
+.stairs-text {
+  font: 700 12px system-ui, sans-serif;
+  fill: var(--player);
+  text-anchor: middle;
+  stroke: rgb(10 11 18 / 0.85);
+  stroke-width: 3px;
+  paint-order: stroke;
+}
+
+.unknown {
+  fill: rgb(29 30 44 / 0.9);
+  stroke: #4a4e70;
+  stroke-width: 1.5;
+  stroke-dasharray: 3 3;
+}
+
+.unknown-mark {
+  fill: var(--muted);
+  font: 700 13px system-ui, sans-serif;
+}
+
+/* The map opened full-size */
+
+#map-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  background: rgb(8 9 14 / 0.82);
+  backdrop-filter: blur(3px);
+  cursor: pointer;
+}
+
+.map-sheet {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 16px 20px 20px;
+  max-width: calc(100vw - 64px);
+  max-height: calc(100vh - 64px);
+  display: flex;
+  flex-direction: column;
+}
+
+.map-sheet h2 {
+  margin: 0 0 12px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+#full-map {
+  max-height: calc(100vh - 140px);
+  width: auto;
+}
+
+/* Character */
+
+.who {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.who strong {
+  font-size: 16px;
+  color: var(--accent);
+}
+
+.meter {
+  display: grid;
+  grid-template-columns: 52px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  font-size: 12px;
+}
+
+.meter .bar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--faint);
+  overflow: hidden;
+}
+
+.meter .fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--good);
+}
+
+.meter.hp.low .fill {
+  background: var(--bad);
+}
+
+.meter.xp .fill {
+  background: var(--accent);
+}
+
+.meter .value {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.chip {
+  display: inline-block;
+  margin: 2px 0 6px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  background: rgb(224 175 104 / 0.15);
+  color: var(--player);
+  border: 1px solid rgb(224 175 104 / 0.4);
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 12px;
+  margin: 10px 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--panel-border);
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.stat {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.stat .name {
+  flex: 1;
+  text-transform: capitalize;
+}
+
+.stat .value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat .bonus {
+  color: var(--muted);
+  font-size: 12px;
+  width: 22px;
+  text-align: right;
+}
+
+.turn {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 12px;
+}
+
+.turn .label {
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.pips {
+  letter-spacing: 2px;
+}
+
+.pips .on.action {
+  color: var(--good);
+}
+
+.pips .on.drive {
+  color: var(--drive);
+}
+
+.pips .off {
+  color: var(--faint);
+}
+
+/* Who's here */
+
+#people {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#people li {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 12px;
+  align-items: center;
+}
+
+.portrait {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: center 20%;
+  background: #2a2c40;
+  border: 2px solid var(--panel-border);
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 20px;
+  color: var(--muted);
+}
+
+.portrait.drawing {
+  background: linear-gradient(110deg, #23253a 30%, #31345a 50%, #23253a 70%);
+  background-size: 200% 100%;
+  animation: sheen 1.6s linear infinite;
+}
+
+#people .label {
+  font-weight: 600;
+}
+
+#people .with-you {
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--good);
+  border-radius: 3px;
+  color: var(--good);
+  font-size: 10px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+#people .appearance {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Portraits over the scene's picture */
+
+#scene-people {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  gap: 12px;
+}
+
+#scene-people li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 92px;
+}
+
+#scene-people .portrait {
+  width: 84px;
+  height: 84px;
+  border: 2px solid rgb(192 202 245 / 0.5);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.5);
+}
+
+#scene-people .name {
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.9);
+  line-height: 1.2;
+}
+
+/* You: your own portrait, bottom right of the picture, framed in your colour; the others here sit to its left. */
+#scene-avatar {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  margin: 0;
+  width: 124px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  z-index: 2;
+}
+
+#avatar-frame img,
+#avatar-frame .avatar-blank {
+  display: block;
+  width: 116px;
+  height: 116px;
+  object-fit: cover;
+  object-position: center 20%;
+  border-radius: 12px;
+  border: 3px solid var(--player);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 0.55);
+}
+
+#avatar-frame .avatar-blank {
+  display: grid;
+  place-items: center;
+  background: linear-gradient(#2a2c40, #1d1e2c);
+  color: var(--player);
+  font-size: 44px;
+  font-weight: 700;
+}
+
+#avatar-frame .avatar-blank.drawing {
+  background: linear-gradient(110deg, #23253a 30%, #31345a 50%, #23253a 70%);
+  background-size: 200% 100%;
+  animation: sheen 1.6s linear infinite;
+}
+
+#avatar-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--player);
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.9);
+}
+
+#scene.has-avatar #scene-people {
+  right: 156px;
+}
+
+.who-avatar {
+  width: 40px;
+  height: 40px;
+  align-self: center;
+  border: 2px solid var(--player);
+}
+
+.who-looks {
+  margin: -4px 0 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Whoever the player is talking with, large over the picture; the picture dims behind them. */
+
+#scene-image {
+  transition: opacity 0.6s ease, filter 0.5s ease;
+}
+
+#scene.talking #scene-image {
+  filter: brightness(0.55) saturate(0.85);
+}
+
+#scene-talk {
+  position: absolute;
+  inset: 0 0 0 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  gap: clamp(8px, 3vw, 40px);
+  padding: 16px 24px 0;
+  pointer-events: none;
+}
+
+.talker {
+  position: relative;
+  margin: 0;
+  height: 94%;
+  aspect-ratio: 896 / 1152;
+  max-width: calc((100% - 48px) / var(--talkers, 1));
+  transition: transform 0.4s ease, filter 0.4s ease, opacity 0.4s ease;
+  animation: step-in 0.45s ease both;
+}
+
+@keyframes step-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+.talker img,
+.talker .talker-blank {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 15%;
+  border-radius: 14px 14px 0 0;
+  /* Fades into the picture at the bottom, behind the caption. */
+  mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
+  filter: drop-shadow(0 8px 24px rgb(0 0 0 / 0.6));
+}
+
+/* Cut out: just them, standing in the scene; their outline casts the shadow, and only their lower edge fades. */
+.talker img.cut {
+  border-radius: 0;
+  object-fit: contain;
+  object-position: center bottom;
+  mask-image: linear-gradient(to bottom, #000 82%, transparent 100%);
+  /* A tight shadow that hugs their outline: a wide one darkens the scene round them like a backdrop. */
+  filter: drop-shadow(0 2px 3px rgb(0 0 0 / 0.55));
+}
+
+.talker .talker-blank {
+  display: grid;
+  place-items: center;
+  background: linear-gradient(#2a2c40, #1d1e2c);
+  color: var(--muted);
+  font-size: 64px;
+  font-weight: 700;
+}
+
+.talker .talker-blank.drawing {
+  background: linear-gradient(110deg, #23253a 30%, #31345a 50%, #23253a 70%);
+  background-size: 200% 100%;
+  animation: sheen 1.6s linear infinite;
+}
+
+.talker figcaption {
+  position: absolute;
+  left: 50%;
+  bottom: 64px;
+  transform: translateX(-50%);
+  padding: 3px 12px;
+  border-radius: 12px;
+  background: rgb(14 15 24 / 0.8);
+  border: 1px solid var(--panel-border);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.talker.speaking figcaption {
+  border-color: var(--player);
+  color: var(--player);
+}
+
+.talker.listening {
+  transform: scale(0.92);
+  transform-origin: bottom center;
+  filter: brightness(0.75);
+}
+
+/* The caption sits over the portraits' faded feet. */
+#scene-caption {
+  z-index: 1;
+}
+
+#scene-people {
+  z-index: 2;
+}
+
+/* --- Minds: the agents, the model, and what passes between them ------------------------------- */
+
+#minds-panel {
+  cursor: pointer;
+}
+
+#minds-panel:hover {
+  border-color: #3a3e5c;
+}
+
+#minds-panel:hover .hint {
+  opacity: 1;
+}
+
+.minds-status {
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.minds-status::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.minds-status.busy {
+  color: var(--text);
+}
+
+.minds-status.busy::before {
+  background: var(--drive);
+  box-shadow: 0 0 8px var(--drive);
+  animation: glow 1.2s ease-in-out infinite;
+}
+
+/* The minds window: the sheet fills it. */
+.minds-sheet {
+  background: var(--panel);
+  padding: 14px 18px 18px;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.minds-sheet h2 {
+  margin: 0 0 12px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.minds-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 16px;
+}
+
+#minds-graph {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: #151622;
+  border-radius: 10px;
+}
+
+.minds-side {
+  width: 340px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.minds-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+
+.minds-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+
+.minds-legend .said,
+.fx-dot.said {
+  background: var(--player);
+  fill: var(--player);
+}
+
+.minds-legend .told,
+.fx-dot.told {
+  background: var(--good);
+  fill: var(--good);
+}
+
+.minds-legend .seen,
+.fx-dot.seen {
+  background: var(--accent);
+  fill: var(--accent);
+}
+
+.minds-legend .think,
+.fx-dot.think,
+.fx-dot.answer {
+  background: var(--drive);
+  fill: var(--drive);
+}
+
+#minds-log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+  font-size: 12px;
+}
+
+#minds-log li {
+  padding: 6px 8px;
+  border-left: 3px solid var(--faint);
+  margin-bottom: 4px;
+  background: rgb(255 255 255 / 0.02);
+  border-radius: 0 6px 6px 0;
+}
+
+#minds-log li.said {
+  border-color: var(--player);
+}
+
+#minds-log li.told {
+  border-color: var(--good);
+}
+
+#minds-log li.seen {
+  border-color: var(--accent);
+}
+
+#minds-log li.think {
+  border-color: var(--drive);
+  color: var(--muted);
+}
+
+#minds-log .time {
+  color: var(--muted);
+  margin-right: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+#minds-log .detail {
+  color: var(--muted);
+  margin-top: 3px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mind-link {
+  stroke: #4a4f75;
+  stroke-linecap: round;
+  opacity: 0.8;
+}
+
+.mind-spoke {
+  stroke: #33364f;
+  stroke-width: 1.5;
+  stroke-dasharray: 3 7;
+}
+
+.mind-spoke.active {
+  stroke: var(--drive);
+  stroke-width: 2.5;
+  stroke-dasharray: 8 8;
+  animation: flow 0.6s linear infinite;
+}
+
+@keyframes flow {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+
+.llm-core {
+  fill: #2a2346;
+  stroke: var(--drive);
+  stroke-width: 2.5;
+}
+
+.llm-glow {
+  opacity: 0.25;
+  transition: opacity 0.3s;
+}
+
+.llm.busy .llm-glow {
+  opacity: 1;
+  animation: glow 1.4s ease-in-out infinite;
+}
+
+.llm-label {
+  fill: var(--text);
+  font: 700 18px system-ui, sans-serif;
+  text-anchor: middle;
+}
+
+.llm-sub {
+  fill: var(--muted);
+  font: 12px system-ui, sans-serif;
+  text-anchor: middle;
+}
+
+.mind-bg {
+  fill: #262840;
+}
+
+.mind-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+
+.mind.player .mind-ring {
+  stroke: var(--player);
+}
+
+.mind.narrator .mind-ring {
+  stroke: var(--drive);
+}
+
+.mind-halo {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 3;
+}
+
+.mind.with-player .mind-halo {
+  stroke: var(--good);
+  stroke-dasharray: 4 5;
+}
+
+.mind.thinking .mind-halo {
+  stroke: var(--drive);
+  stroke-dasharray: none;
+  animation: glow 1s ease-in-out infinite;
+}
+
+.mind-initial {
+  fill: var(--muted);
+  font: 700 24px system-ui, sans-serif;
+  text-anchor: middle;
+}
+
+.mind-name {
+  fill: var(--text);
+  font: 600 14px system-ui, sans-serif;
+  text-anchor: middle;
+}
+
+.mind-place {
+  fill: var(--muted);
+  font: 12px system-ui, sans-serif;
+  text-anchor: middle;
+}
+
+.mind-task {
+  fill: var(--drive);
+  font: italic 12px system-ui, sans-serif;
+  text-anchor: middle;
+}
+
+/* Labels stay readable over the lines and pulses that cross them. */
+.mind-name,
+.mind-place,
+.mind-task,
+.llm-label,
+.llm-sub {
+  paint-order: stroke;
+  stroke: #151622;
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.fx-trail {
+  stroke-width: 3;
+  stroke-linecap: round;
+  transition: opacity 0.6s;
+}
+
+.fx-trail.said {
+  stroke: var(--player);
+}
+
+.fx-trail.told {
+  stroke: var(--good);
+}
+
+.fx-trail.seen {
+  stroke: var(--accent);
+}
+
+.fx-trail.think,
+.fx-trail.answer {
+  stroke: var(--drive);
+}
+
+.fx-dot {
+  filter: drop-shadow(0 0 6px currentColor);
+  transition: r 0.5s, opacity 0.6s;
+}
+
+.fx-dot.landed {
+  r: 22;
+  opacity: 0;
+}
+
+/* Ink redraws the whole screen in place, so there's never anything to scroll back to: no scrollbar. */
+#terminal .xterm-viewport {
+  overflow-y: hidden !important;
+}
+
+#terminal .xterm .scrollbar {
+  display: none !important;
+}
+
+/* How the campaign ended: a card across the window, or (folded) a banner along the top of it. */
+#ending {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(8 9 14 / 0.78);
+  backdrop-filter: blur(2px);
+  cursor: pointer;
+  --verdict: var(--good);
+}
+
+#ending[hidden] {
+  display: none;
+}
+
+#ending.defeat {
+  --verdict: var(--bad);
+}
+
+.ending-card {
+  max-width: 640px;
+  max-height: 100%;
+  overflow: auto;
+  padding: 28px 32px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-top: 4px solid var(--verdict);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.6);
+}
+
+.ending-card .verdict {
+  color: var(--verdict);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-size: 13px;
+}
+
+.ending-card h2 {
+  margin: 6px 0 12px;
+  font-size: 26px;
+}
+
+.ending-card p {
+  line-height: 1.55;
+  white-space: pre-line;
+}
+
+.ending-card .hint {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 0;
+}
+
+#ending.folded {
+  inset: 0 var(--sidebar) auto 0;
+  background: none;
+  backdrop-filter: none;
+  padding: 8px;
+}
+
+#ending.folded .ending-card {
+  padding: 8px 14px;
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  max-width: none;
+}
+
+#ending.folded h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+#ending.folded p {
+  display: none;
+}
+
+.ending-card .hint {
+  float: none;
+  opacity: 1;
+}
+
+/* A locked way on the map. */
+.map-lock-bg {
+  fill: var(--panel);
+  stroke: var(--bad);
+  stroke-width: 2;
+}
+
+.map-lock-shackle {
+  fill: none;
+  stroke: var(--bad);
+  stroke-width: 2.5;
+}
+
+.map-lock-body {
+  fill: var(--bad);
+}

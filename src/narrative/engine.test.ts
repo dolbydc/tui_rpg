@@ -168,7 +168,10 @@ test("each NPC's way of speaking reaches their dialogue prompt", async () => {
     const npc = world.npc(id);
     assert.ok(npc.speech);
     const prompt = dialogueMessages("", npc, scene, [], "Hi", NONE, { given: [], knowsYourName: false })[0].content;
-    assert.ok(prompt.includes(`How you speak (every word you say must sound like this; any example lines show the sound only, never say them):\n${npc.speech}`));
+    assert.ok(prompt.includes(`):\n${npc.speech}`));
+    assert.match(prompt, /How you speak \(every word you say must sound like this/);
+    // Pet phrases are habits, not openers for every reply.
+    assert.match(prompt, /at most one in a reply and often none, never the same one twice running, and never to open every reply/);
   }
 });
 

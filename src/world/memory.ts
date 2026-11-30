@@ -31,9 +31,12 @@ export function newMemory(npc: NpcDef, fields: MemoryFields): NpcMemory {
 /** The origin of the fact "the stranger's name is …", shared by everyone who learns it, however they learn it. */
 export const PLAYER_NAME_ORIGIN = "player:name";
 
-/** Until they learn the player's name, NPCs remember the player as "the stranger". */
-export function knowsPlayerName(npcId: string, memories: readonly NpcMemory[]): boolean {
-  return memories.some((m) => m.npcId === npcId && m.origin === PLAYER_NAME_ORIGIN);
+/**
+ * Whether an NPC knows the player's name: from the start (`knownFromStart`, the world's known_to_npcs), or once
+ * they've learned it. Until then they remember the player as "the stranger".
+ */
+export function knowsPlayerName(npcId: string, memories: readonly NpcMemory[], knownFromStart: readonly string[] = []): boolean {
+  return knownFromStart.includes(npcId) || memories.some((m) => m.npcId === npcId && m.origin === PLAYER_NAME_ORIGIN);
 }
 
 /** One NPC's memories, newest last, optionally only the most recent. */

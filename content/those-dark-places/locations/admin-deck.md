@@ -1,5 +1,7 @@
 ---
 name: Administration
+terrain: room
+size: large
 label: Admin
 exits:
   down: concourse

@@ -13,17 +13,21 @@ export type Command =
   | { kind: "push"; text: string }
   | { kind: "voice"; on?: boolean }
   | { kind: "music"; on?: boolean }
+  | { kind: "appearance"; text?: string }
   | { kind: "invalid"; message: string };
 
 export const HELP = `Type anything to act; the narrator interprets it.
-Each turn you have ${ACTIONS_PER_TURN} actions: moving, talking, taking (one item), giving or anything else costs one;
-looking around is free. People move about between turns. A turn is ${TURN_SECONDS / 60} minutes, or ${QUICK_TURN_SECONDS} seconds
+Each turn you have ${ACTIONS_PER_TURN} actions: talking, taking (one item), giving or anything else costs one;
+looking around is free. Leaving for somewhere else ends the turn: you arrive with a fresh turn's actions. People move about between turns. A turn is ${TURN_SECONDS / 60} minutes, or ${QUICK_TURN_SECONDS} seconds
 while you're in a conversation or a confrontation.
 Commands: /look  /search [where]  /go <exit>  /take <item>  /drop <item>  /give <item> to <name>  /talk <name> <message>
+          /bring <name> (they come with you)  /part <name> [to <place>] (they stay, or go there)
+          /unlock <exit> (with its key, or by forcing it)  /lock <exit>
           /wait (end the turn)  /sleep (until morning; restores HP)  /levelup <stat> (spend XP)  /new (the menu: switch campaign, or start again)  /help  /quit
 Risky attempts (lying, fighting, sneaking, keeping your nerve) are settled by a hidden roll: the best of
 2d6 plus your stat's bonus; you only see how the story goes. Push one (/push <what you do>, or say you
 give it everything) to spend a drive and roll 3d6 instead. Drive is restored when a new quest starts. Completing a quest earns its reward and experience; spend ${XP_PER_LEVEL} XP × your level to level up.
+Your looks: /appearance <description> changes how your character looks (and redraws their portrait); /appearance alone shows it.
 Voice: /voice on|off reads narration and dialogue aloud; Tab skips what's being said. /music on|off plays mood music.
 Debug: /memories <name> shows what an NPC remembers.`;
 
@@ -58,6 +62,21 @@ export function parseCommand(input: string): Command | undefined {
         ? { kind: "intent", intent: { kind: "talk", npc, message: message.join(" ") } }
         : needs("/talk <name> <message>");
     }
+    case "bring":
+    case "follow":
+      return rest ? { kind: "intent", intent: { kind: "lead", npc: rest } } : needs("/bring <name>");
+    case "part":
+    case "dismiss": {
+      const match = /^(.+?)(?:\s+to\s+(.+))?$/i.exec(rest);
+      return match
+        ? { kind: "intent", intent: { kind: "dismiss", npc: match[1], ...(match[2] && { to: match[2] }) } }
+        : needs("/part <name> [to <place>]");
+    }
+    case "unlock":
+    case "open":
+      return rest ? { kind: "intent", intent: { kind: "unlock", exit: rest } } : needs("/unlock <exit>");
+    case "lock":
+      return rest ? { kind: "intent", intent: { kind: "lock", exit: rest } } : needs("/lock <exit>");
     case "wait":
     case "end":
       return { kind: "intent", intent: { kind: "wait" } };
@@ -83,6 +102,9 @@ export function parseCommand(input: string): Command | undefined {
     case "music":
       if (!rest) return { kind: "music" };
       return /^(on|off)$/i.test(rest) ? { kind: "music", on: rest.toLowerCase() === "on" } : needs("/music [on|off]");
+    case "appearance":
+    case "looks":
+      return rest ? { kind: "appearance", text: rest } : { kind: "appearance" };
     case "push":
       return rest ? { kind: "push", text: rest } : needs("/push <what you do>");
     case "quit":

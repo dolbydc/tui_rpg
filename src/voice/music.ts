@@ -68,11 +68,21 @@ export interface MusicOptions {
   start?: (command: MusicCommand) => ChildProcess;
 }
 
+/** What plays the mood music: told what should be playing after each turn. */
+export interface Music {
+  readonly enabled: boolean;
+  /** Plays `track` (an audio file), looped, unless it's already playing; undefined is silence. */
+  play(track: string | undefined): void;
+  /** Returns whether music is now on. */
+  setEnabled(on: boolean): boolean;
+  close(): void;
+}
+
 /**
  * Mood music: one track at a time, looped, alongside the voice. Told what should be playing after each
  * turn; the same track carries on, a different one replaces it, and none is silence.
  */
-export class MusicPlayer {
+export class MusicPlayer implements Music {
   private track?: string;
   private child?: ChildProcess;
   /** Which of musicCommands() works here, once one has failed for not being installed. */

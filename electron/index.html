@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src file: data:; media-src file:; font-src file: data:"
+    />
+    <title>TUI RPG</title>
+    <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="story">
+      <!-- The picture of the place, when there is one (or one on its way). -->
+      <section id="scene" hidden>
+        <img id="scene-image" alt="" />
+        <!-- Whoever the player is talking with, large over the picture. -->
+        <div id="scene-talk"></div>
+        <div id="scene-caption">
+          <h1 id="scene-name"></h1>
+          <span id="scene-drawing">drawing…</span>
+        </div>
+        <!-- Portraits of who's here, over the picture. -->
+        <ul id="scene-people"></ul>
+        <!-- You: your own portrait, bottom right, once you've said how you look. -->
+        <figure id="scene-avatar" hidden>
+          <div id="avatar-frame"></div>
+          <figcaption id="avatar-name"></figcaption>
+        </figure>
+      </section>
+      <!-- The story and the input line: the terminal UI, without its sidebar. -->
+      <main id="terminal"></main>
+    </div>
+    <!-- The rest of the game, as panels; shown once there's a game. -->
+    <aside id="sidebar" hidden>
+      <section class="panel" id="map-panel" title="Open the map">
+        <h2>Map <span id="map-level" class="muted"></span><span class="hint">click to open</span></h2>
+        <svg id="map" role="img" aria-label="Map of the places you've been"></svg>
+      </section>
+      <section class="panel" id="character"></section>
+      <section class="panel" id="minds-panel" title="Open the minds in a window of their own">
+        <h2>Minds <span class="hint">click to open a window</span></h2>
+        <div id="minds-status" class="minds-status"></div>
+      </section>
+      <section class="panel" id="people-panel">
+        <h2>Here</h2>
+        <ul id="people"></ul>
+      </section>
+      <section class="panel">
+        <h2>Inventory</h2>
+        <ul id="inventory" class="list"></ul>
+      </section>
+      <section class="panel">
+        <h2>Quests</h2>
+        <ul id="quests" class="list"></ul>
+      </section>
+    </aside>
+    <!-- How the campaign ended, won or lost, across the picture and story once it's over. A click folds it away. -->
+    <div id="ending" hidden>
+      <div class="ending-card">
+        <div id="ending-verdict" class="verdict"></div>
+        <h2 id="ending-title"></h2>
+        <p id="ending-text"></p>
+        <p class="hint">Type /new to begin again · click to fold this away</p>
+      </div>
+    </div>
+    <!-- The whole level's map, opened from the panel; a click or Esc closes it. -->
+    <div id="map-overlay" hidden>
+      <div class="map-sheet">
+        <h2>Map <span id="full-map-level" class="muted"></span><span class="hint">click or Esc to close</span></h2>
+        <svg id="full-map" role="img" aria-label="Map of the places you've been"></svg>
+      </div>
+    </div>
+    <script type="module" src="renderer.js"></script>
+  </body>
+</html>

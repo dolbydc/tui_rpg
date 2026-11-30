@@ -10,7 +10,8 @@ export const STAT_MAX = 6;
 export type Creation =
   | { step: "name" }
   | { step: "pronouns"; name: string }
-  | { step: "stats"; name: string; pronouns: string }
+  | { step: "appearance"; name: string; pronouns: string }
+  | { step: "stats"; name: string; pronouns: string; appearance?: string }
   | { step: "confirm"; character: Character };
 
 export interface CreationStep {
@@ -49,7 +50,15 @@ export function advanceCreation(creation: Creation, input: string, template: Cha
     case "pronouns": {
       const pronouns = PRONOUN_SHORTHAND[answer.toLowerCase()] ?? answer.toLowerCase();
       if (pronouns.length > 20) return { creation, lines: [ask("Keep it short, like she/her. Their pronouns?")] };
-      return { creation: { step: "stats", name: creation.name, pronouns }, lines: [statsPrompt(template)] };
+      return { creation: { step: "appearance", name: creation.name, pronouns }, lines: [appearancePrompt(creation.name)] };
+    }
+    case "appearance": {
+      const appearance = readAppearance(answer);
+      if (appearance === false) return { creation, lines: [ask(`Keep it under ${APPEARANCE_MAX} characters.`), appearancePrompt(creation.name)] };
+      return {
+        creation: { step: "stats", name: creation.name, pronouns: creation.pronouns, ...(appearance && { appearance }) },
+        lines: [statsPrompt(template)],
+      };
     }
     case "stats": {
       const parsed = parseStats(answer, Object.keys(template.stats));
@@ -58,6 +67,7 @@ export function advanceCreation(creation: Creation, input: string, template: Cha
         ...structuredClone(template),
         name: creation.name,
         pronouns: creation.pronouns,
+        ...(creation.appearance && { appearance: creation.appearance }),
         stats: parsed,
         level: 1,
         xp: 0,
@@ -72,6 +82,27 @@ export function advanceCreation(creation: Creation, input: string, template: Cha
       if (/^no?$/i.test(answer)) return startCreation();
       return { creation, lines: [ask("yes to begin, no to start over.")] };
   }
+}
+
+/** The longest description of how a character looks. */
+export const APPEARANCE_MAX = 300;
+
+function appearancePrompt(name: string): LogLine {
+  return ask(
+    `How does ${name} look? A sentence or two, for their portrait: age, face, hair, build, clothes ` +
+      `(e.g. "a wiry woman in her forties, grey-streaked braid, scarred chin, a patched leather coat"). Or "skip".`,
+  );
+}
+
+/**
+ * How a character looks, as the player put it: undefined for none ("skip", "none"), false if it's too long.
+ * Also what /appearance takes.
+ */
+export function readAppearance(answer: string): string | undefined | false {
+  const text = answer.trim().replace(/\s+/g, " ");
+  if (!text || /^(skip|none|-|no)$/i.test(text)) return undefined;
+  if (text.length > APPEARANCE_MAX) return false;
+  return text;
 }
 
 function statsPrompt(template: Character): LogLine {
@@ -113,5 +144,6 @@ function summary(character: Character): string {
   const stats = Object.entries(character.stats)
     .map(([stat, value]) => `${stat} ${value} (${formatBonus(statBonus(value))})`)
     .join(", ");
-  return `${character.name} (${character.pronouns}): ${stats}. HP ${character.maxHp}.`;
+  const looks = character.appearance ? ` Looks: ${character.appearance}.` : "";
+  return `${character.name} (${character.pronouns}): ${stats}. HP ${character.maxHp}.${looks}`;
 }

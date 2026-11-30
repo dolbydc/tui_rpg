@@ -2,23 +2,45 @@ import type {
   Character,
   CheckRequest,
   Clock,
+  EndingDef,
   Conversation,
   GameState,
   Intent,
   LocationDef,
+  LockDef,
   MapView,
   NpcDef,
   NpcMovement,
+  PlaceSnapshot,
   QuestCondition,
   Resolution,
   Resolved,
+  Revisit,
   SceneView,
   WorldDefinition,
   WorldEvent,
 } from "../domain/types.js";
 import { complicationFor, DRIVE_PER_QUEST, rollCheck, type Rng } from "./checks.js";
 import { isAdjacent } from "./map.js";
+import { terrainOf } from "./terrain.js";
+import { withNames } from "./names.js";
 import { QUICK_TURN_SECONDS, ROUTINE_STEP_SECONDS, secondsUntilWaking, timeAt, TURN_SECONDS } from "./time.js";
+
+/** A locked door, as the world engine finds it between two places (see WorldEngine.door). */
+export interface Door {
+  id: string;
+  lock: LockDef;
+  /** Seen from the lock's own side. */
+  outside: boolean;
+}
+
+/** Why the player can't go that way: the lock, and whether there's anything they could try. */
+function lockedReason(direction: string, door: Door): string {
+  const what = `The way ${direction} is locked: ${door.lock.describe}`;
+  if (door.lock.key) return door.lock.check ? `${what}. It needs its key, or forcing.` : `${what}. It needs its key.`;
+  if (door.lock.check) return `${what}. You'd have to force it.`;
+  return `${what}, and it can't be opened from this side.`;
+}
 
 /** Actions the player gets each turn. NPCs move, and talk among themselves, between turns. */
 export const ACTIONS_PER_TURN = 3;
@@ -62,22 +84,90 @@ export class WorldEngine {
       locationItems: Object.fromEntries([...locations.values()].map((l) => [l.id, [...l.items]])),
       hiddenItems: hiddenAtStart(locations.values()),
       npcItems: {},
-      knownNpcs: [],
+      knownNpcs: [...start.knownNpcs],
       routineDelay: {},
       complications: [],
       locationNotes: {},
     };
   }
 
+  /** The player's place as they see it now, to compare with when they come back. */
+  snapshot(state: GameState): GameState {
+    const here = state.locationId;
+    const snap: PlaceSnapshot = {
+      elapsed: state.elapsed,
+      items: [...(state.locationItems[here] ?? [])],
+      notes: (state.locationNotes[here] ?? []).length,
+      // Companions are with the player, not the place: they don't come or go from it.
+      people: this.npcsAt(here, state)
+        .map((n) => n.id)
+        .filter((id) => !state.companions?.includes(id)),
+    };
+    return { ...state, seen: { ...state.seen, [here]: snap } };
+  }
+
+  /** What's different about where the player is since they last saw it; undefined if they never have. */
+  revisit(state: GameState): Revisit | undefined {
+    const here = state.locationId;
+    const then = state.seen?.[here];
+    if (!then) return undefined;
+    const items = state.locationItems[here] ?? [];
+    const people = this.npcsAt(here, state);
+    return {
+      ago: state.elapsed - then.elapsed,
+      then: timeAt(then.elapsed, this.world.start.time).phase,
+      itemsGone: then.items.filter((i) => !items.includes(i)),
+      itemsNew: items.filter((i) => !then.items.includes(i)),
+      changes: (state.locationNotes[here] ?? []).slice(then.notes),
+      arrived: people.filter((n) => !then.people.includes(n.id) && !state.companions?.includes(n.id)),
+      gone: then.people.filter((id) => !people.some((n) => n.id === id)).map((id) => this.npc(id)),
+    };
+  }
+
+  /**
+   * The way from one place to another by any paths at all (for NPCs, who know their world): the stops,
+   * destination last. Not through exits that carry everything (a ship launching): only the player takes those.
+   * Going `through` the world as it is for one NPC, not through doors locked to them.
+   */
+  path(from: string, to: string, through?: { npc: NpcDef; state: GameState }): string[] {
+    const previous = new Map<string, string>([[from, ""]]);
+    const queue = [from];
+    for (const at of queue) {
+      if (at === to) break;
+      const place = this.location(at);
+      for (const [exit, next] of Object.entries(place.exits)) {
+        if (place.carries?.includes(exit)) continue;
+        // A locked door, unless they can open it: they hold it, or have been given its key.
+        const door = through && this.door(at, next);
+        if (door && this.isLocked(door, through.state) && !this.npcOpens(door.lock, through.npc, through.state)) continue;
+        if (previous.has(next)) continue;
+        previous.set(next, at);
+        queue.push(next);
+      }
+    }
+    if (to === from || !previous.has(to)) return [];
+    const path = [to];
+    while (previous.get(path[0]) !== from) path.unshift(previous.get(path[0])!);
+    return path;
+  }
+
   scene(state: GameState): SceneView {
-    const location = this.location(state.locationId);
+    const place = this.carriedHere(this.location(state.locationId), state);
+    // In the player's own name, wherever the description has one ({surname} on a whiteboard, say).
+    const location = { ...place, description: withNames(place.description, state.character.name) };
     return {
       location,
-      exits: Object.entries(location.exits).map(([direction, id]) => ({
-        direction,
-        name: this.location(id).name,
-      })),
+      exits: Object.entries(location.exits).map(([direction, id]) => {
+        const door = this.door(location.id, id);
+        return {
+          direction,
+          name: this.location(id).name,
+          ...(door && this.isLocked(door, state) && { locked: door.lock.describe }),
+        };
+      }),
       npcs: this.npcsAt(location.id, state),
+      companions: state.companions ?? [],
+      ...(state.seen?.[location.id] && { since: this.revisit(state) }),
       others: [...this.world.npcs.values()].filter((npc) => this.npcLocation(npc, state) !== location.id),
       knownNpcs: state.knownNpcs,
       items: state.locationItems[location.id] ?? [],
@@ -89,8 +179,14 @@ export class WorldEngine {
     };
   }
 
-  /** Where an NPC is: following their routine (a step every ROUTINE_STEP_SECONDS), held back while they paused. */
+  /**
+   * Where an NPC is: with the player, if they're travelling together; where they were left, if they were;
+   * otherwise following their routine (a step every ROUTINE_STEP_SECONDS), held back while they paused.
+   */
   npcLocation(npc: NpcDef, clock: Clock): string {
+    if (clock.locationId && clock.companions?.includes(npc.id)) return clock.locationId;
+    const left = clock.npcPlaces?.[npc.id];
+    if (left) return left;
     if (!npc.routine) return npc.locationId;
     const step = 1 + Math.floor((clock.elapsed - (clock.routineDelay[npc.id] ?? 0)) / ROUTINE_STEP_SECONDS);
     const length = npc.routine.length;
@@ -122,6 +218,74 @@ export class WorldEngine {
   }
 
   /**
+   * The locked door between two neighbouring places, if there is one: its id ("<location>:<exit>", where the
+   * lock is), the lock, and whether `from` is the lock's own side.
+   */
+  door(from: string, to: string): Door | undefined {
+    const find = (at: string, target: string) =>
+      Object.entries(this.location(at).exits).find(([exit, there]) => there === target && this.location(at).locks?.[exit]);
+    const here = find(from, to);
+    if (here) return { id: `${from}:${here[0]}`, lock: this.location(from).locks![here[0]], outside: true };
+    const there = find(to, from);
+    if (there) return { id: `${to}:${there[0]}`, lock: this.location(to).locks![there[0]], outside: false };
+    return undefined;
+  }
+
+  isLocked(door: Door, state: Pick<GameState, "locks">): boolean {
+    return state.locks?.[door.id] ?? door.lock.locked;
+  }
+
+  /** Whether the player carries the lock's key. */
+  hasKey(lock: LockDef, state: GameState): boolean {
+    return Boolean(lock.key && this.holds({ kind: "have", item: lock.key }, state));
+  }
+
+  /** Whether the player can work the door's lock: with its key, or (a lock without one) from its own side. */
+  playerOpens(door: Door, state: GameState): boolean {
+    return this.hasKey(door.lock, state) || (!door.lock.key && door.outside);
+  }
+
+  /** Whether an NPC can open the lock: they hold it, or the player has given them its key. */
+  npcOpens(lock: LockDef, npc: NpcDef, state: GameState): boolean {
+    return lock.holders.includes(npc.id) || Boolean(lock.key && (state.npcItems[npc.id] ?? []).some((item) => sameItem(item, lock.key!)));
+  }
+
+  /**
+   * The place, with what's hidden here that was carried in from elsewhere (stowed aboard a ship that's since
+   * flown): it can be found here as it could be there.
+   */
+  private carriedHere(location: LocationDef, state: GameState): LocationDef {
+    const here = [...(state.hiddenItems[location.id] ?? []), ...(state.locationItems[location.id] ?? [])];
+    const own = new Set(location.hiddenItems.map((h) => h.item));
+    const brought = [...this.world.locations.values()]
+      .filter((l) => l.id !== location.id && l.carries?.length)
+      .flatMap((l) => l.hiddenItems)
+      .filter((h) => here.includes(h.item) && !own.has(h.item));
+    return brought.length ? { ...location, hiddenItems: [...location.hiddenItems, ...brought] } : location;
+  }
+
+  /**
+   * The events of the player going through these places in turn (the destination last). Leaving one by an exit
+   * that carries everything, the NPCs there (companions come anyway) and whatever is lying or hidden there go too.
+   */
+  private journey(state: GameState, stops: string[]): WorldEvent[] {
+    return stops.flatMap((to, i): WorldEvent[] => {
+      const from = i ? stops[i - 1] : state.locationId;
+      const place = this.location(from);
+      const exit = Object.entries(place.exits).find(([, target]) => target === to)?.[0];
+      const door = this.door(from, to);
+      // A locked door the player can work (they carry its key, say) opens on the way through.
+      const opened: WorldEvent[] = door && this.isLocked(door, state) ? [{ type: "door", door: door.id, locked: false }] : [];
+      const moved: WorldEvent = { type: "moved", from, to };
+      if (!exit || !place.carries?.includes(exit)) return [...opened, moved];
+      const npcIds = this.npcsAt(from, { ...state, locationId: from })
+        .filter((npc) => !state.companions?.includes(npc.id))
+        .map((npc) => npc.id);
+      return [...opened, moved, { type: "carried", from, to, npcIds }];
+    });
+  }
+
+  /**
    * The way to a place the player has been, through places they've been: the locations along it, the
    * destination last. Undefined if they don't know a way (or are already there).
    */
@@ -133,6 +297,8 @@ export class WorldEngine {
       if (at === to) break;
       for (const next of Object.values(this.location(at).exits)) {
         if (!known.has(next) || previous.has(next)) continue;
+        const door = this.door(at, next);
+        if (door && this.isLocked(door, state) && !this.playerOpens(door, state)) continue;
         previous.set(next, at);
         queue.push(next);
       }
@@ -202,6 +368,7 @@ export class WorldEngine {
         people,
         items: state.locationItems[id]?.length ?? 0,
         stairs: { up: levels.some((z) => z > level), down: levels.some((z) => z < level) },
+        ...terrainOf(location),
       };
     });
     const links: MapView["links"] = [];
@@ -211,7 +378,8 @@ export class WorldEngine {
         const to = this.location(target).position;
         // Each pair of visited places once; exits into the unknown always.
         if (!isAdjacent(from, to) || (visited.has(target) && target < id)) continue;
-        links.push({ from, to });
+        const door = this.door(id, target);
+        links.push({ from, to, ...(door && this.isLocked(door, state) && { locked: true }) });
       }
     }
     return { level, cells, links };
@@ -228,7 +396,7 @@ export class WorldEngine {
     const destination = arrival?.type === "moved" ? this.location(arrival.to) : undefined;
     const firstVisit = destination && !state.visited.includes(destination.id) ? destination.enterCheck : undefined;
     // A search's roll is the hidden item's own, whatever the interpreter thought it needed.
-    const request: CheckRequest | undefined = resolution.search?.check ?? intent.check ?? firstVisit;
+    const request: CheckRequest | undefined = resolution.force?.check ?? resolution.search?.check ?? intent.check ?? firstVisit;
     if (!request) return [];
     const { stats } = state.character;
     const stat = findMatch(Object.keys(stats), request.stat, (s) => [s]);
@@ -242,6 +410,9 @@ export class WorldEngine {
     const events: WorldEvent[] = [{ type: "checked", check: result }];
     if (resolution.search && (result.outcome === "success" || result.outcome === "partial_success")) {
       events.push(...resolution.search.items.map((h): WorldEvent => ({ type: "item_found", item: h.item, locationId: state.locationId })));
+    }
+    if (resolution.force && (result.outcome === "success" || result.outcome === "partial_success")) {
+      events.push({ type: "door", door: resolution.force.door, locked: false });
     }
     if (result.outcome === "partial_success") {
       const where = destination?.id ?? state.locationId;
@@ -282,7 +453,34 @@ export class WorldEngine {
         return state.knownNpcs.includes(condition.npcId);
       case "completed":
         return state.quests.some((q) => q.id === condition.questId && q.status === "completed");
+      case "with":
+        return this.npcLocation(this.npc(condition.npcId), state) === state.locationId;
+      case "npc_at":
+        return this.npcLocation(this.npc(condition.npcId), state) === condition.locationId;
+      case "present": {
+        const here = state.locationId;
+        const lying = [...(state.locationItems[here] ?? []), ...(state.hiddenItems[here] ?? [])];
+        return (
+          this.holds({ kind: "have", item: condition.item }, state) || lying.some((stack) => sameItem(pile(stack).one, condition.item))
+        );
+      }
+      case "after": {
+        const { day, minutes } = this.time(state);
+        return day > condition.day || (day === condition.day && minutes >= condition.minutes);
+      }
+      case "not":
+        return !this.holds(condition.condition, state);
+      case "any":
+        return condition.conditions.some((c) => this.holds(c, state));
+      case "at_least":
+        return condition.conditions.filter((c) => this.holds(c, state)).length >= condition.count;
     }
+  }
+
+  /** The ending the campaign has come to, if any: the first of the world's whose conditions all hold. */
+  ending(state: GameState): EndingDef | undefined {
+    if (state.ended) return this.world.endings.find((e) => e.id === state.ended);
+    return this.world.endings.find((ending) => ending.when.every((c) => this.holds(c, state)));
   }
 
   /** Spends experience on the next level, raising `stat`. Costs no action. */
@@ -297,12 +495,16 @@ export class WorldEngine {
     return { ok: true, events: [{ type: "levelled_up", stat: name, cost }] };
   }
 
-  /** NPCs whose routine took them into or out of the player's sight between two states. */
+  /**
+   * NPCs whose routine took them into or out of the player's sight between two states. Companions coming along
+   * aren't announced: they're with the player, and the place lists them.
+   */
   npcMovements(before: GameState, after: GameState): NpcMovement[] {
     const here = after.locationId;
     const playerMoved = before.locationId !== here;
     const movements: NpcMovement[] = [];
     for (const npc of this.world.npcs.values()) {
+      if (before.companions?.includes(npc.id) && after.companions?.includes(npc.id)) continue;
       const from = this.npcLocation(npc, before);
       const to = this.npcLocation(npc, after);
       if (from === to) continue;
@@ -362,7 +564,12 @@ export class WorldEngine {
           .map((part) => findMatch(scene.exits, part, (e) => [e.direction, e.name]))
           .find((match) => match !== undefined);
         if (exit) {
-          return { ok: true, events: [{ type: "moved", from: state.locationId, to: scene.location.exits[exit.direction] }] };
+          const to = scene.location.exits[exit.direction];
+          const door = this.door(state.locationId, to);
+          if (door && this.isLocked(door, state) && !this.playerOpens(door, state)) {
+            return { ok: false, reason: lockedReason(exit.direction, door) };
+          }
+          return { ok: true, events: this.journey(state, [to]) };
         }
         // Not an exit from here: somewhere they've been, reached along the paths they know, a step per action.
         const known = state.visited.map((id) => this.location(id));
@@ -372,10 +579,7 @@ export class WorldEngine {
         if (place?.id === state.locationId) return { ok: false, reason: `You're already at ${place.name}.` };
         const path = place && this.route(state, place.id);
         if (!path) return { ok: false, reason: `You can't go "${intent.direction}" from here.` };
-        return {
-          ok: true,
-          events: path.map((to, i): WorldEvent => ({ type: "moved", from: i ? path[i - 1] : state.locationId, to })),
-        };
+        return { ok: true, events: this.journey(state, path) };
       }
       case "take": {
         // One thing per action: the first of those asked for that's here. The player is told what's left.
@@ -403,6 +607,42 @@ export class WorldEngine {
         const stack = findMatch(state.character.inventory, singular(intent.item), (i) => [i, singular(i)]);
         if (!stack) return { ok: false, reason: `You don't have "${intent.item}".` };
         return { ok: true, events: [{ type: "item_given", item: takeOne(stack).given, npcId: npc.id }], npc };
+      }
+      case "lead": {
+        const npc = findPerson(scene.npcs, intent.npc, state);
+        if (!npc) return { ok: false, reason: `There's nobody called "${intent.npc}" here.` };
+        if (state.companions?.includes(npc.id)) return { ok: false, reason: `${sentenceCase(state.knownNpcs.includes(npc.id) ? npc.name : npc.epithet)} is already with you.` };
+        return { ok: true, events: [{ type: "joined", npcId: npc.id }], npc };
+      }
+      case "dismiss": {
+        const companions = scene.npcs.filter((n) => state.companions?.includes(n.id));
+        const npc = findPerson(companions, intent.npc, state);
+        if (!npc) return { ok: false, reason: `Nobody called "${intent.npc}" is with you.` };
+        // Sent somewhere: anywhere in the world they could know of, not only where the player has been.
+        const place = intent.to ? findMatch([...this.world.locations.values()], intent.to, (l) => [l.name, l.label, l.id]) : undefined;
+        if (intent.to && !place) return { ok: false, reason: `There's no "${intent.to}" to send them to.` };
+        return { ok: true, events: [{ type: "parted", npcId: npc.id, locationId: place?.id ?? state.locationId }], npc };
+      }
+      case "unlock":
+      case "lock": {
+        const exit = findMatch(scene.exits, intent.exit, (e) => [e.direction, e.name]);
+        if (!exit) return { ok: false, reason: `There's no way "${intent.exit}" from here.` };
+        const door = this.door(state.locationId, scene.location.exits[exit.direction]);
+        if (!door) return { ok: false, reason: `There's nothing to lock on the way ${exit.direction}.` };
+        const locked = this.isLocked(door, state);
+        const what = sentenceCase(door.lock.describe);
+        const event: WorldEvent = { type: "door", door: door.id, locked: intent.kind === "lock" };
+        // The key works it from either side; a lock without one, from its own side.
+        const works = this.playerOpens(door, state);
+        if (intent.kind === "lock") {
+          if (locked) return { ok: false, reason: `${what} is already locked.` };
+          if (!works) return { ok: false, reason: door.lock.key ? `You'd need the key to lock ${door.lock.describe}.` : `${what} can't be locked from this side.` };
+          return { ok: true, events: [event] };
+        }
+        if (!locked) return { ok: false, reason: `${what} isn't locked.` };
+        if (works) return { ok: true, events: [event] };
+        if (door.lock.check) return { ok: true, events: [], force: { door: door.id, check: door.lock.check } };
+        return { ok: false, reason: lockedReason(exit.direction, door) };
       }
       case "drop": {
         const stack = findMatch(state.character.inventory, singular(intent.item), (i) => [i, singular(i)]);
@@ -436,6 +676,26 @@ export class WorldEngine {
         case "item_given": {
           next.character.inventory = removeFrom(next.character.inventory, event.item);
           next.npcItems[event.npcId] = [...(next.npcItems[event.npcId] ?? []), event.item];
+          break;
+        }
+        case "joined":
+          next.companions = [...(next.companions ?? []).filter((id) => id !== event.npcId), event.npcId];
+          break;
+        case "parted":
+          next.companions = (next.companions ?? []).filter((id) => id !== event.npcId);
+          next.npcPlaces = { ...next.npcPlaces, [event.npcId]: event.locationId };
+          break;
+        case "door":
+          next.locks = { ...next.locks, [event.door]: event.locked };
+          break;
+        case "carried": {
+          next.npcPlaces = { ...next.npcPlaces, ...Object.fromEntries(event.npcIds.map((id) => [id, event.to])) };
+          for (const items of [next.locationItems, next.hiddenItems]) {
+            const going = items[event.from] ?? [];
+            if (!going.length) continue;
+            items[event.to] = [...(items[event.to] ?? []), ...going];
+            items[event.from] = [];
+          }
           break;
         }
         case "quest_completed": {
@@ -583,14 +843,18 @@ export function removeFrom(list: string[], item: string): string[] {
 }
 
 /**
- * What an action costs: looking around is free, waiting spends whatever is left of the turn, and
- * everything else (moving, talking, taking, giving, attacking, searching…) costs one action.
+ * What an action costs: looking around is free; waiting spends whatever is left of the turn; leaving a place
+ * does too, so arriving somewhere starts a fresh turn with every action to spend there (a journey along known
+ * paths takes a whole turn more for each step after the first); everything else (talking, taking, giving,
+ * attacking, searching…) costs one action.
  */
 export function actionCost(intent: Intent, state: Pick<GameState, "actionsLeft">, resolution?: Resolved): number {
   if (intent.kind === "look") return 0;
   if (intent.kind === "wait" || intent.kind === "sleep") return state.actionsLeft;
-  // A journey along known paths: one action per step.
-  if (intent.kind === "move" && resolution) return Math.max(1, resolution.events.filter((e) => e.type === "moved").length);
+  if (intent.kind === "move") {
+    const steps = resolution ? Math.max(1, resolution.events.filter((e) => e.type === "moved").length) : 1;
+    return state.actionsLeft + (steps - 1) * ACTIONS_PER_TURN;
+  }
   return 1;
 }
 
@@ -633,6 +897,10 @@ function findPerson(people: NpcDef[], query: string, state: GameState): NpcDef |
   const sharing = people.filter((n) => npcKeys(n, state).some((key) => sharesWord(query, key)));
   if (sharing.length === 1) return sharing[0];
   return people.find((n) => n.id === state.conversation?.npcId);
+}
+
+function sentenceCase(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** Whether two texts share a word of four letters or more, either inside the other ("barwoman" ~ "woman"). */

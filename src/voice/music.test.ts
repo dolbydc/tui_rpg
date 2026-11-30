@@ -49,6 +49,7 @@ test("a location plays its own music, or none, and everywhere else plays the wor
     assert.equal(session.music, path.join(dir, "village.ogg"));
     await session.submit("/go inn");
     assert.equal(session.music, path.join(dir, "inn.ogg"));
+    await session.submit("/take iron cellar key");
     await session.submit("/go down");
     assert.equal(session.scene.location.id, "inn-cellar");
     assert.equal(session.music, undefined);

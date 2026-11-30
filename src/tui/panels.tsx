@@ -1,14 +1,36 @@
-import { Box, Text, Transform, type TextProps } from "ink";
-import type { Character, LogLine, MapView, Quest } from "../domain/types.js";
-import type { PlayerStatus } from "../game/session.js";
+import { useEffect, useRef } from "react";
+import { Box, Text, Transform, useBoxMetrics, type DOMElement, type TextProps } from "ink";
+import { clock, formatBonus, statBonus, type Character, type EndingView, type LogLine, type MapView, type PlayerStatus, type Quest } from "../engine/api.js";
 import type { LineState } from "./line-editor.js";
-import { formatBonus, statBonus } from "../world/checks.js";
-import { clock } from "../world/time.js";
 import { cellsAcross, renderMap, type Glyph, type GlyphStyle } from "./map-grid.js";
 
-const LOG_LIMIT = 60;
+/** As much of the story as is kept (app.tsx keeps the last 200 entries). */
+const LOG_LIMIT = 200;
 
-export function DialogueLog({ title, lines, busy }: { title: string; lines: LogLine[]; busy: boolean }) {
+/** How far the story can scroll back, and how many rows of it show at once. */
+export interface ScrollRange {
+  max: number;
+  page: number;
+}
+
+interface DialogueLogProps {
+  title: string;
+  lines: LogLine[];
+  busy: boolean;
+  /** Rows scrolled back from the newest (0: following the story as it comes). */
+  back?: number;
+  /** Told how far the story can scroll whenever that changes. */
+  onScrollRange?: (range: ScrollRange) => void;
+}
+
+export function DialogueLog({ title, lines, busy, back = 0, onScrollRange }: DialogueLogProps) {
+  const viewport = useRef<DOMElement>(null);
+  const content = useRef<DOMElement>(null);
+  const { clientHeight } = useBoxMetrics(viewport);
+  const { height } = useBoxMetrics(content);
+  const max = Math.max(0, height - clientHeight);
+  const shown = Math.min(back, max);
+  useEffect(() => onScrollRange?.({ max, page: Math.max(1, clientHeight - 1) }), [max, clientHeight]);
   return (
     // flexBasis 0: take exactly the width left beside the sidebar. Sized from its content instead, the log
     // shrinks to a fractional width, and text wrapped to the rounded-up width loses its last column.
@@ -18,18 +40,35 @@ export function DialogueLog({ title, lines, busy }: { title: string; lines: LogL
           {title}
         </Text>
       </Box>
-      {/* Anchored to the bottom so the newest lines stay visible; older ones clip off the top. Entries
-          mustn't shrink, or an overfull log squeezes every entry and cuts off the end of each. */}
-      <Box flexDirection="column" flexGrow={1} justifyContent="flex-end" overflow="hidden">
-        {lines.slice(-LOG_LIMIT).map((line, i) => (
-          <Box key={i} flexShrink={0} marginTop={line.kind === "player" ? 1 : 0}>
-            <Transform transform={trimWrappedRow}>
-              <Line line={line} />
-            </Transform>
-          </Box>
-        ))}
-        {busy && <Text dimColor>…</Text>}
+      {/* Anchored to the bottom so the newest lines stay visible; older ones clip off the top, and scrolling
+          back moves the story down (a negative offset) to bring them into view. The story keeps its full
+          height (flexShrink 0), or an overfull log squeezes every entry and cuts off the end of each. */}
+      <Box
+        ref={viewport}
+        flexDirection="column"
+        flexGrow={1}
+        justifyContent="flex-end"
+        overflow="hidden"
+        contentOffsetY={-shown}
+      >
+        <Box ref={content} flexDirection="column" flexShrink={0}>
+          {lines.slice(-LOG_LIMIT).map((line, i) => (
+            <Box key={i} flexShrink={0} marginTop={line.kind === "player" ? 1 : 0}>
+              <Transform transform={trimWrappedRow}>
+                <Line line={line} />
+              </Transform>
+            </Box>
+          ))}
+          {busy && <Text dimColor>…</Text>}
+        </Box>
       </Box>
+      {shown > 0 && (
+        <Box flexShrink={0} justifyContent="center">
+          <Text dimColor>
+            ↓ {shown} more {shown === 1 ? "line" : "lines"} · PgDn / ↓ / wheel
+          </Text>
+        </Box>
+      )}
     </Box>
   );
 }
@@ -185,11 +224,16 @@ export function Inventory({ items }: { items: string[] }) {
   );
 }
 
-export function QuestLog({ quests }: { quests: Quest[] }) {
+export function QuestLog({ quests, ending }: { quests: Quest[]; ending?: EndingView }) {
   return (
     <Panel title="Quests">
-      {quests.some((q) => q.status !== "pending") ? (
-        quests.filter((q) => q.status !== "pending").map((quest) => (
+      {ending && (
+        <Text bold color={ending.outcome === "victory" ? "green" : "red"}>
+          {ending.outcome === "victory" ? "★ Victory" : "✗ Defeat"}: {ending.title}
+        </Text>
+      )}
+      {quests.length ? (
+        quests.map((quest) => (
           <Text key={quest.id} dimColor={quest.status === "completed"}>
             {quest.status === "completed" ? "✓" : "•"} {quest.title}
           </Text>
@@ -204,7 +248,7 @@ export function QuestLog({ quests }: { quests: Quest[] }) {
 export function InputLine({ line, busy }: { line: LineState; busy: boolean }) {
   const { text, cursor } = line;
   return (
-    <Box paddingX={1}>
+    <Box paddingX={1} flexShrink={0}>
       <Text color="yellow">&gt; </Text>
       {busy ? (
         <Text dimColor>thinking…</Text>

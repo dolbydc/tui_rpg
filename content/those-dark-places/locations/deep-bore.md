@@ -1,5 +1,7 @@
 ---
 name: Deep Bore 4
+terrain: rock
+size: medium
 label: Bore 4
 exits:
   up: ore-processing

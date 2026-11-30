@@ -1,11 +1,14 @@
 import type {
+  Activity,
   Character,
+  EndingDef,
   GameState,
   Intent,
   LocationDef,
   LogLine,
   MapView,
   NpcMemory,
+  NpcPlan,
   SceneView,
   TimeOfDay,
   TurnRecord,
@@ -25,16 +28,31 @@ import { ACTIONS_PER_TURN, findMatch, hiddenAtStart, levelUpCost, type WorldEngi
 import { DRIVE_PER_QUEST, dueHere, dueRealisations } from "../world/checks.js";
 import { TURN_SECONDS } from "../world/time.js";
 import { knowsPlayerName, memoriesOf, newMemory, recall } from "../world/memory.js";
+import { withNames } from "../world/names.js";
 import { observe } from "../world/perception.js";
 import { applyExchange, findExchange } from "../world/sharing.js";
+import { chooseDeciders, enact, situation } from "../world/agency.js";
 import { HELP, parseCommand } from "./commands.js";
-import { advanceCreation, startCreation, type Creation } from "./creation.js";
+import { advanceCreation, APPEARANCE_MAX, readAppearance, startCreation, type Creation } from "./creation.js";
 
 export interface SessionDeps {
   world: WorldEngine;
   narrative: NarrativeEngine;
   store: CampaignStore;
   campaignId: string;
+  /** NPCs decide for themselves what to do each turn (a language model call each), not only follow routines. */
+  npcAgents?: boolean;
+  /** How many NPCs decide each turn, at most (see chooseDeciders); the rest keep to their routines. 2 by default. */
+  npcDecisions?: number;
+  /** Hears what passes between the game's minds: what's said, told and seen (the model calls come from the narrative engine). */
+  onActivity?: (activity: Activity) => void;
+}
+
+/** The game's minds and how they're connected, for a frontend that shows them: every NPC, wherever they are. */
+export interface Minds {
+  agents: { id: string; name: string; placeId: string; placeName: string; companion: boolean; image?: string }[];
+  /** Pairs ("player" or NPC ids) who've had to do with each other, and how much: memories of one another. */
+  links: { a: string; b: string; weight: number }[];
 }
 
 export interface TurnResult {
@@ -51,6 +69,18 @@ export interface TurnResult {
   music?: { on?: boolean };
 }
 
+/** How the campaign ended. */
+export type EndingView = Pick<EndingDef, "id" | "title" | "outcome" | "text">;
+
+/** The epilogue, and the verdict. */
+function endingLines(ending: EndingView): LogLine[] {
+  const verdict = ending.outcome === "victory" ? "★ Victory" : "✗ Defeat";
+  return [
+    { kind: "narration", text: ending.text },
+    { kind: "system", text: `${verdict}: ${ending.title}. The story is over. Type /new to begin again.` },
+  ];
+}
+
 /** Where the player is in the turn, and how far from the next level, for the character sheet. */
 export interface PlayerStatus {
   turn: number;
@@ -64,6 +94,10 @@ export interface PlayerStatus {
 }
 
 const RECENT_LINES = 12;
+/** How many NPCs decide what to do each turn, by default. */
+const NPC_DECISIONS = 2;
+/** Someone the player spoke with stays "in the conversation" (their portrait up) for this many actions after. */
+const TALKING_ACTIONS = 3;
 
 /** Orchestrates a play session: commands, the turn pipeline, and save/load. The UI only talks to this. */
 export class SessionController {
@@ -75,6 +109,18 @@ export class SessionController {
   private memories: NpcMemory[] = [];
   /** Set while the player is making a character for a new game (after /new). */
   private creation?: Creation;
+  /**
+   * What the NPCs mean to do as the turn ends, decided in the background while the player plays it (one model
+   * call each takes a while), and carried out when it ends.
+   */
+  private planning?: { plans: NpcPlan[]; stop: AbortController };
+  /** The turn each NPC last decided what to do in, so everyone gets their turn. */
+  private decided = new Map<string, number>();
+  /** Actions played this session, and the last one each NPC spoke to the player in. */
+  private actions = 0;
+  private spoke = new Map<string, number>();
+  /** Who replied to the player in the latest action. */
+  private speaker?: string;
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -106,6 +152,54 @@ export class SessionController {
     const { world } = this.deps.world;
     const here = this.state && world.locations.get(this.state.locationId);
     return (here?.music === undefined ? world.music : here.music) ?? undefined;
+  }
+
+  /**
+   * Who the player is talking with, here: the one they're in conversation with, and anyone else they've spoken
+   * with in the last few actions. Whoever replied last is `speaking`.
+   */
+  get talking(): { ids: string[]; speaking?: string } {
+    const state = this.game;
+    const here = this.scene.npcs.map((n) => n.id);
+    const ids = here.filter(
+      (id) => id === state.conversation?.npcId || this.actions - (this.spoke.get(id) ?? -Infinity) < TALKING_ACTIONS,
+    );
+    return { ids, ...(this.speaker && ids.includes(this.speaker) && { speaking: this.speaker }) };
+  }
+
+  /** Every NPC, where they are, and who's had to do with whom. */
+  get minds(): Minds {
+    const { world } = this.deps;
+    const state = this.game;
+    const agents = [...world.world.npcs.values()].map((npc) => {
+      const at = world.location(world.npcLocation(npc, state));
+      return {
+        id: npc.id,
+        name: npc.name,
+        placeId: at.id,
+        placeName: at.name,
+        companion: state.companions?.includes(npc.id) ?? false,
+        ...(npc.image && { image: npc.image }),
+      };
+    });
+    const weights = new Map<string, number>();
+    const link = (a: string, b: string) => {
+      if (a === b || (!world.world.npcs.has(a) && a !== "player") || (!world.world.npcs.has(b) && b !== "player")) return;
+      const key = [a, b].sort().join("\u0000");
+      weights.set(key, (weights.get(key) ?? 0) + 1);
+    };
+    for (const m of this.memories) link(m.npcId, m.source?.npcId ?? m.about);
+    const links = [...weights].map(([key, weight]) => {
+      const [a, b] = key.split("\u0000");
+      return { a, b, weight };
+    });
+    return { agents, links };
+  }
+
+  /** How the campaign ended, once it has: no more turns are played. */
+  get ending(): EndingView | undefined {
+    const ending = this.state?.ended ? this.deps.world.ending(this.state) : undefined;
+    return ending && { id: ending.id, title: ending.title, outcome: ending.outcome, text: withNames(ending.text, this.state!.character.name) };
   }
 
   get map(): MapView {
@@ -168,7 +262,8 @@ export class SessionController {
       ...placesSince(state, this.deps.world.world.locations.values()),
       locationNotes: state.locationNotes ?? {},
       npcItems: state.npcItems ?? {},
-      knownNpcs: state.knownNpcs ?? [],
+      // Anyone the campaign has the player know from the start, though the save predates it.
+      knownNpcs: [...new Set([...(state.knownNpcs ?? []), ...this.deps.world.world.start.knownNpcs])],
       routineDelay:
         state.elapsed === undefined
           ? Object.fromEntries(Object.entries(state.routineDelay ?? {}).map(([id, turns]) => [id, turns * TURN_SECONDS]))
@@ -183,6 +278,9 @@ export class SessionController {
     this.resumed = true;
     const replayed = saved.recent.flatMap(replay);
     this.keepRecent(replayed);
+    this.plan();
+    const ending = this.ending;
+    if (ending) return [...replayed, ...endingLines(ending)];
     return [...replayed, { kind: "system", text: `Resumed at turn ${this.state.turn}. Type /help for commands.` }];
   }
 
@@ -212,8 +310,14 @@ export class SessionController {
         return { lines: [], voice: { on: command.on } };
       case "music":
         return { lines: [], music: { on: command.on } };
+      case "appearance":
+        return { lines: await this.changeAppearance(command.text) };
     }
 
+    const over = this.ending;
+    if (over) {
+      return { lines: [{ kind: "system", text: `This story is over: ${over.title}. Type /new to begin again, or /quit.` }] };
+    }
     try {
       if (command?.kind === "push") return { lines: await this.playTurn(command.text, undefined, true) };
       return { lines: await this.playTurn(input, command?.intent) };
@@ -248,12 +352,22 @@ export class SessionController {
 
     // 2b. Roll: a risky attempt, or arriving somewhere that calls for it, is checked against a stat. Only the
     //     narrator learns how it went; the player sees the story, never the dice.
-    const resolved = { ...resolution, events: [...resolution.events, ...world.check(intent, resolution, state, input)] };
+    //     Someone who had to be talked into coming along doesn't, if that went badly.
+    const rolled = world.check(intent, resolution, state, input);
+    const refused = rolled.some((e) => e.type === "checked" && (e.check.outcome === "failure" || e.check.outcome === "partial_failure"));
+    const resolved = {
+      ...resolution,
+      events: [...resolution.events.filter((e) => !(refused && e.type === "joined")), ...rolled],
+    };
 
     // 3. Apply state changes and spend the action, ending the turn if it was the last. An NPC the player is
     //    talking with holds their routine.
     let next = world.act(state, intent, resolved);
     const turnEnded = next.turn !== state.turn;
+
+    // 3a. As the turn ends, the NPCs do what they decided to: go somewhere, seek someone out, change a place.
+    const enacted = turnEnded ? enact(world, next, await this.plans()) : { state: next, memories: [], lines: [], talks: [] };
+    next = enacted.state;
 
     // 3b. Quests: any whose definition of done now holds are completed and pay out their rewards; then any
     //     that can now start (perhaps because another finished) begin, restoring drive.
@@ -262,6 +376,9 @@ export class SessionController {
     const started = world.questStarts(next);
     next = world.apply(next, started);
     const completions = [...completed, ...started];
+    // 3c. The end: the first of the campaign's endings that now holds finishes it, won or lost.
+    const ending = world.ending(next);
+    if (ending) next = { ...next, ended: ending.id };
     const scene = world.scene(next);
 
     // 4. Narrate. Plain commands (other than talking) get deterministic text.
@@ -277,11 +394,16 @@ export class SessionController {
             recent: this.recent,
             memories: npc && recall(npc.id, this.memories),
             player: npc && {
-              name: knowsPlayerName(npc.id, this.memories) ? state.character.name : undefined,
+              name: knowsPlayerName(npc.id, this.memories, this.deps.world.world.start.knownTo) ? state.character.name : undefined,
               given: state.npcItems[npc.id] ?? [],
               knowsYourName: state.knownNpcs.includes(npc.id),
             },
           });
+
+    // 4b. Who the player is talking with: whoever replied stays in the conversation for a few actions.
+    this.actions++;
+    this.speaker = narrated.find((line) => line.kind === "npc")?.npcId;
+    if (this.speaker) this.spoke.set(this.speaker, this.actions);
 
     // 5. Learn names: anyone named aloud in what the player just heard is now known to them.
     const reply = narrated.find((line) => line.kind === "npc")?.text;
@@ -302,7 +424,7 @@ export class SessionController {
 
     // 7. NPC exchange: between turns, NPCs who meet may pass on what they know.
     const exchanged = turnEnded
-      ? await this.exchange(next, [...this.memories, ...witnessed])
+      ? await this.exchange(next, [...this.memories, ...witnessed, ...enacted.memories], enacted.talks)
       : { memories: [], lines: [] };
 
     // 7b. Complications: partial successes catch up with the player. Someone who was fooled sees through it
@@ -310,7 +432,8 @@ export class SessionController {
     const surfacing = await this.complications(next, turnEnded);
     next = world.apply(next, surfacing.events);
     const events = [...resolved.events, ...completions, ...surfacing.events];
-    const formed = [...witnessed, ...exchanged.memories, ...surfacing.memories];
+    const formed = [...witnessed, ...enacted.memories, ...exchanged.memories, ...surfacing.memories];
+    this.tell(npc && intent.kind === "talk" && reply ? { npc: npc.id, said: intent.message, reply } : undefined, formed);
 
     // 8. Present: NPCs whose routines bring them into or out of view are announced, so nobody appears from
     //    nowhere, and everyone is shown as the player knows them.
@@ -320,22 +443,47 @@ export class SessionController {
       ...(drive ? [drive] : []),
       ...(pushed ? [{ kind: "system" as const, text: `(You push yourself. Drive left: ${next.drive}.)` }] : []),
       ...presentToPlayer(
-        [...narrated, ...surfacing.lines, ...movements, ...exchanged.lines],
+        [...narrated, ...surfacing.lines, ...enacted.lines, ...movements, ...exchanged.lines],
         [...world.world.npcs.values()],
         next.knownNpcs,
       ),
       ...(resolution.notes ?? []).map((text): LogLine => ({ kind: "system", text })),
       ...learned,
       ...describeRewards(completions, next.quests, next.character, levelUpCost(next.character.level)),
-      ...(turnEnded ? [{ kind: "system" as const, text: `— Turn ${next.turn} —` }] : []),
+      ...(ending ? endingLines({ ...ending, text: withNames(ending.text, next.character.name) }) : turnEnded ? [{ kind: "system" as const, text: `— Turn ${next.turn} —` }] : []),
     ];
 
-    // 9. Persist the new state, its turn record and new memories together.
+    // 9. Persist the new state, its turn record and new memories together. The place is remembered as the
+    //    player leaves it, so coming back tells only what's changed.
+    next = world.snapshot(next);
     await store.commitTurn(next, { turn: next.turn, input, intent, events, output: lines }, formed);
     this.state = next;
     this.memories.push(...formed);
     this.keepRecent([{ kind: "player", text: input }, ...lines]);
+    // 10. The NPCs start deciding what to do with the new turn.
+    if (turnEnded) this.plan();
     return lines;
+  }
+
+  /**
+   * Tells onActivity what passed between minds this action: what the player and an NPC said to each other,
+   * what NPCs told one another, and what they saw the player or each other do.
+   */
+  private tell(talk: { npc: string; said: string; reply: string } | undefined, memories: NpcMemory[]): void {
+    const { onActivity } = this.deps;
+    if (!onActivity) return;
+    const npcs = this.deps.world.world.npcs;
+    if (talk) {
+      onActivity({ type: "message", from: "player", to: talk.npc, kind: "said", text: talk.said });
+      onActivity({ type: "message", from: talk.npc, to: "player", kind: "said", text: talk.reply });
+    }
+    for (const m of memories) {
+      if (m.kind === "heard" && m.source) {
+        onActivity({ type: "message", from: m.source.npcId, to: m.npcId, kind: "told", text: m.text });
+      } else if (m.kind === "witnessed" && m.about !== m.npcId && (m.about === "player" || npcs.has(m.about))) {
+        onActivity({ type: "message", from: m.about, to: m.npcId, kind: "seen", text: m.text });
+      }
+    }
   }
 
   /** Complications of earlier partial successes that are due now: see step 7b. */
@@ -391,8 +539,12 @@ export class SessionController {
    * At most one conversation between NPCs per turn, as it starts. The world engine picks who meets and what each may
    * share; the narrative engine picks what they actually say. If the player is there, they see it happen.
    */
-  private async exchange(next: GameState, memories: NpcMemory[]): Promise<{ memories: NpcMemory[]; lines: LogLine[] }> {
-    const candidate = findExchange(this.deps.world, memories, next);
+  private async exchange(
+    next: GameState,
+    memories: NpcMemory[],
+    sought: [string, string][] = [],
+  ): Promise<{ memories: NpcMemory[]; lines: LogLine[] }> {
+    const candidate = findExchange(this.deps.world, memories, next, sought);
     if (!candidate) return { memories: [], lines: [] };
     const labels = { a: npcLabel(candidate.a, next.knownNpcs), b: npcLabel(candidate.b, next.knownNpcs) };
     let choice;
@@ -409,7 +561,73 @@ export class SessionController {
     };
   }
 
+  /**
+   * Starts a few NPCs deciding, in the background, what to do as the current turn ends (see chooseDeciders): one
+   * at a time, and only while the player isn't waiting on the model (see ModelGate). Someone whose decision fails,
+   * or isn't made by the time the turn ends, just carries on as they were.
+   */
+  private plan(): void {
+    this.planning?.stop.abort();
+    if (!this.deps.npcAgents || !this.state) return;
+    const { world, narrative } = this.deps;
+    const state = this.state;
+    const memories = [...this.memories];
+    const planning = { plans: [] as NpcPlan[], stop: new AbortController() };
+    this.planning = planning;
+    const deciding = chooseDeciders(world, state, this.decided, this.deps.npcDecisions ?? NPC_DECISIONS);
+    void (async () => {
+      for (const npc of deciding) {
+        if (planning.stop.signal.aborted) return;
+        this.decided.set(npc.id, state.turn);
+        try {
+          const plan = await narrative.plan(situation(world, state, memories, npc), planning.stop.signal);
+          if (plan && !planning.stop.signal.aborted) planning.plans.push(plan);
+        } catch {
+          // Undecided (or the turn ended first): they stay where they are, or keep to their routine.
+        }
+      }
+    })();
+  }
+
+  /**
+   * The NPCs' decisions for the turn that's ending: whatever has been decided by now. Nobody waits for the rest;
+   * they're given up on, and those NPCs carry on as they were.
+   */
+  private async plans(): Promise<NpcPlan[]> {
+    const planning = this.planning;
+    this.planning = undefined;
+    if (!planning) return [];
+    planning.stop.abort();
+    return planning.plans;
+  }
+
   /** Spends experience on a level. Costs no action, so it isn't a turn: nobody sees or narrates it. */
+  /** Shows how the player's character looks, or changes it (which redraws their portrait); it takes no time. */
+  private async changeAppearance(text: string | undefined): Promise<LogLine[]> {
+    const state = this.game;
+    const { character } = state;
+    if (text === undefined) {
+      return [
+        {
+          kind: "system",
+          text: character.appearance
+            ? `${character.name}: ${character.appearance}. (/appearance <description> to change it, /appearance none to clear it.)`
+            : `You haven't said how ${character.name} looks. /appearance <description>, for their portrait.`,
+        },
+      ];
+    }
+    const appearance = readAppearance(text);
+    if (appearance === false) return [{ kind: "system", text: `Keep it under ${APPEARANCE_MAX} characters.` }];
+    const { appearance: _old, ...rest } = character;
+    const next: GameState = { ...state, character: appearance ? { ...rest, appearance } : rest };
+    const lines: LogLine[] = [
+      { kind: "system", text: appearance ? `${character.name} now looks like this: ${appearance}.` : `${character.name}'s looks are cleared.` },
+    ];
+    await this.deps.store.commitTurn(next, { turn: next.turn, input: `/appearance ${text}`, events: [], output: lines });
+    this.state = next;
+    return lines;
+  }
+
   private async levelUp(stat: string | undefined): Promise<LogLine[]> {
     const state = this.game;
     const { character } = state;
@@ -459,9 +677,9 @@ export class SessionController {
   }
 
   private async begin(character?: Character): Promise<LogLine[]> {
-    const state = this.deps.world.newGame(this.deps.campaignId, character);
+    const state = this.deps.world.snapshot(this.deps.world.newGame(this.deps.campaignId, character));
     const output: LogLine[] = [
-      { kind: "narration", text: this.deps.world.world.intro },
+      { kind: "narration", text: withNames(this.deps.world.world.intro, state.character.name) },
       { kind: "narration", text: describeScene(this.deps.world.scene(state)) },
       { kind: "system", text: "Type /help for commands." },
     ];
@@ -469,7 +687,10 @@ export class SessionController {
     this.state = state;
     this.recent = [];
     this.memories = [];
+    this.spoke.clear();
+    this.speaker = undefined;
     this.keepRecent(output);
+    this.plan();
     return output;
   }
 

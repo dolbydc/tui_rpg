@@ -2,6 +2,13 @@
 
 // --- Static world definition, loaded from campaign markdown -----------------
 
+/** What a place is like underfoot, for the map: indoors (walled), or open ground (see world/terrain.ts). */
+export const TERRAINS = ["room", "corridor", "metal", "rock", "street", "grass", "forest", "water", "sand"] as const;
+export type Terrain = (typeof TERRAINS)[number];
+
+export const AREA_SIZES = ["small", "medium", "large"] as const;
+export type AreaSize = (typeof AREA_SIZES)[number];
+
 export interface WorldDefinition {
   id: string;
   title: string;
@@ -12,11 +19,31 @@ export interface WorldDefinition {
   narratorVoice?: string;
   /** Mood music, wherever a location doesn't choose its own: the path of an audio file, looped. */
   music?: string;
+  /** How pictures of its places are drawn ("painterly dark-fantasy concept art, moody"), when they're drawn. */
+  artStyle?: string;
+  /** How much its pictures show: "simple" asks for a few bold shapes and little fine detail. */
+  artDetail?: "simple" | "detailed";
   start: StartingState;
   locations: Map<string, LocationDef>;
   npcs: Map<string, NpcDef>;
   /** Every quest's definition of done and reward, by quest id. */
   quests: Map<string, QuestDef>;
+  /**
+   * How the campaign can end, in the order they're tried: after each action, the first whose conditions all
+   * hold ends it, won or lost. A campaign without any never ends.
+   */
+  endings: EndingDef[];
+}
+
+/** One way the campaign can end. */
+export interface EndingDef {
+  id: string;
+  title: string;
+  /** Whether the player won or lost. */
+  outcome: "victory" | "defeat";
+  /** What's told when it ends: the epilogue. */
+  text: string;
+  when: QuestCondition[];
 }
 
 export interface QuestDef {
@@ -37,7 +64,19 @@ export type QuestCondition =
   | { kind: "at"; locationId: string }
   | { kind: "visited"; locationId: string }
   | { kind: "knows"; npcId: string }
-  | { kind: "completed"; questId: string };
+  | { kind: "completed"; questId: string }
+  /** The NPC is where the player is (travelling with them, or just there). */
+  | { kind: "with"; npcId: string }
+  /** The NPC is at that location. */
+  | { kind: "npc_at"; npcId: string; locationId: string }
+  /** The item is where the player is: carried, lying there, or hidden there still. */
+  | { kind: "present"; item: string }
+  /** It's that time or later: `day` (1 is the first) at `minutes` after midnight. */
+  | { kind: "after"; day: number; minutes: number }
+  | { kind: "not"; condition: QuestCondition }
+  | { kind: "any"; conditions: QuestCondition[] }
+  /** At least `count` of the conditions hold. */
+  | { kind: "at_least"; count: number; conditions: QuestCondition[] };
 
 export interface Reward {
   xp: number;
@@ -50,6 +89,13 @@ export interface StartingState {
   time: number;
   character: Character;
   quests: Quest[];
+  /**
+   * NPCs the player already knows by name when the game begins (crewmates, say); everyone else they must learn.
+   * Empty for a stranger in a strange place.
+   */
+  knownNpcs: string[];
+  /** NPCs who know the player by name when the game begins (their crew, say); everyone else must be told it. */
+  knownTo: string[];
 }
 
 export interface LocationDef {
@@ -69,6 +115,44 @@ export interface LocationDef {
   enterCheck?: CheckRequest;
   /** Mood music here instead of the world's (an audio file's path), or null for silence. */
   music?: string | null;
+  /**
+   * Exits that take everyone and everything here along (a ship launching, a lift cage dropping): the NPCs here,
+   * the items lying here and those hidden here all go too, not only the player's companions. NPCs never take
+   * them of their own accord.
+   */
+  carries?: string[];
+  /** Locks on its exits, by exit name. A lock is on the door, so it bars the way back from the other side too. */
+  locks?: Record<string, LockDef>;
+  /** A picture of the place (an image file's path), for frontends that show one. */
+  image?: string;
+  /**
+   * What a drawn picture of it must show, or mustn't ("rectangular doors, not round hatches; a window onto the red
+   * Martian plain"): added to the image prompt as written. Only for pictures; the narrator never sees it.
+   */
+  art?: string;
+  /** What it's like underfoot, for the map (see world/terrain.ts); read from its description if it doesn't say. */
+  terrain?: Terrain;
+  /** How big it is on the map; read from its description if it doesn't say. */
+  size?: AreaSize;
+}
+
+/**
+ * A lock on a door (an exit and the way back through it), in whatever style the world has: an old iron lock
+ * and its key, a maglock keyed to a badge, a force field. Whoever carries the key can open and shut it from
+ * either side; without a key, a lock with a `check` can be forced, picked or hacked. A lock without a key can
+ * be worked freely from the side it's on (a bolt, a panel by the door), but not from the other.
+ */
+export interface LockDef {
+  /** What it is, in the world's own words: "an old iron lock", "a maglock keyed to command badges". */
+  describe: string;
+  /** Whether it's locked when the campaign begins. */
+  locked: boolean;
+  /** The item that works it. */
+  key?: string;
+  /** A roll to get it open without the key: picking, forcing, hacking… */
+  check?: CheckRequest;
+  /** NPCs who can open it themselves, and so go through it locked. */
+  holders: string[];
 }
 
 /** Something not immediately visible: buried, behind something, hidden with magic… */
@@ -102,6 +186,8 @@ export interface NpcDef {
   pronouns: string;
   /** Text-to-speech voice for what they say (a Kokoro voice name); picked from their pronouns if not set. */
   voice?: string;
+  /** A picture of them (an image file's path), for frontends that show one. */
+  image?: string;
   /** Where the NPC is when they have no routine. */
   locationId: string;
   /** Location ids cycled through, one per turn (turn n → routine[n % length]). */
@@ -147,6 +233,8 @@ export interface Character {
   xp: number;
   stats: Record<string, number>;
   inventory: string[];
+  /** How the player has described their character's looks, for a portrait of them (an avatar). */
+  appearance?: string;
 }
 
 export interface Quest {
@@ -190,7 +278,68 @@ export interface GameState {
   locationNotes: Record<string, string[]>;
   /** The NPC the player is talking with, if any. */
   conversation?: Conversation;
+  /** NPCs travelling with the player, by id: wherever the player goes, they go, whatever their routine. */
+  companions?: string[];
+  /**
+   * Where NPCs are who've left their routine, by NPC id: left there by the player, or gone there of their own
+   * accord. They stay until they choose to go elsewhere.
+   */
+  npcPlaces?: Record<string, string>;
+  /** Doors locked or unlocked since the campaign began, by door id ("<location>:<exit>", where the lock is). */
+  locks?: Record<string, boolean>;
+  /** The ending the campaign came to (an EndingDef id), once it's over: no more turns are played. */
+  ended?: string;
+  /** How each place was when the player last saw it, by location id: coming back, only what's changed is told. */
+  seen?: Record<string, PlaceSnapshot>;
 }
+
+/** A place as the player left it. */
+export interface PlaceSnapshot {
+  /** When (in-game seconds since the campaign began). */
+  elapsed: number;
+  items: string[];
+  /** How many of the place's lasting changes there were. */
+  notes: number;
+  /** NPC ids there. */
+  people: string[];
+}
+
+/** What's different about a place the player is back at, since they last saw it. */
+export interface Revisit {
+  /** In-game seconds since they were last here. */
+  ago: number;
+  /** The time of day then. */
+  then: TimeOfDay["phase"];
+  itemsGone: string[];
+  itemsNew: string[];
+  /** Lasting changes since (a fire, a smashed console…). */
+  changes: string[];
+  /** NPCs here now who weren't then, and those who were and have gone. */
+  arrived: NpcDef[];
+  gone: NpcDef[];
+}
+
+/**
+ * What an NPC means to do with the next turn, decided by the language model from their goals, what they
+ * know and where they are. The world engine checks it's still possible when the turn comes.
+ */
+export type NpcPlan = (
+  | { action: "stay" }
+  /** Go somewhere (by location id), a few steps a turn. */
+  | { action: "go"; to: string }
+  /** Go to wherever the player is. */
+  | { action: "seek_player" }
+  /** Talk with someone where they are (an NPC id): they pass on what they know first. */
+  | { action: "talk"; with: string }
+  /** Change the place they're in for good: one sentence of how it's left. */
+  | { action: "change"; change: string }
+  /** A companion leaving the player, to stay here or go somewhere (a location id). */
+  | { action: "leave_player"; to?: string }
+) & {
+  npcId: string;
+  /** What an onlooker sees them do, one short sentence naming them; empty if nothing worth remarking. */
+  doing: string;
+};
 
 export interface Conversation {
   npcId: string;
@@ -198,8 +347,12 @@ export interface Conversation {
   idleActions: number;
 }
 
-/** What NPC routines are timed by: the time elapsed, less however long each NPC has paused; and the turn. */
-export type Clock = Pick<GameState, "turn" | "elapsed" | "routineDelay">;
+/**
+ * Where NPCs are follows from this: their routines are timed by the time elapsed, less however long each has
+ * paused, and the turn; companions are wherever the player is; anyone left somewhere stays there.
+ */
+export type Clock = Pick<GameState, "turn" | "elapsed" | "routineDelay"> &
+  Partial<Pick<GameState, "locationId" | "companions" | "npcPlaces">>;
 
 // --- Turn pipeline -----------------------------------------------------------
 
@@ -211,6 +364,14 @@ export type Intent = (
   | { kind: "take"; items: string[] }
   | { kind: "talk"; npc: string; message: string }
   | { kind: "give"; item: string; npc: string }
+  /** Asking someone here to come along with the player (or bringing them: helping, carrying, escorting). */
+  | { kind: "lead"; npc: string }
+  /** Parting from a companion: they stay here, or go to the place named. */
+  | { kind: "dismiss"; npc: string; to?: string }
+  /** Opening a locked door (with its key, or by forcing it), by the exit it's on. */
+  | { kind: "unlock"; exit: string }
+  /** Locking a door, by the exit it's on. */
+  | { kind: "lock"; exit: string }
   /** Putting something from the inventory down here. */
   | { kind: "drop"; item: string }
   | { kind: "wait" }
@@ -282,6 +443,14 @@ export type WorldEvent =
   /** A hidden item was found: it now lies in plain sight. */
   | { type: "item_found"; item: string; locationId: string }
   | { type: "item_given"; item: string; npcId: string }
+  /** Someone joined the player, and goes wherever they go. */
+  | { type: "joined"; npcId: string }
+  /** A companion parted from the player: they stay at, or go to, the location. */
+  | { type: "parted"; npcId: string; locationId: string }
+  /** A door was unlocked or locked: `door` is "<location>:<exit>" where its lock is. */
+  | { type: "door"; door: string; locked: boolean }
+  /** Through an exit that carries everything: these NPCs, and everything lying or hidden there, went along. */
+  | { type: "carried"; from: string; to: string; npcIds: string[] }
   | { type: "quest_started"; questId: string }
   | { type: "quest_completed"; questId: string; reward: Reward }
   | { type: "levelled_up"; stat: string; cost: number }
@@ -300,6 +469,8 @@ export interface Resolved {
   notes?: string[];
   /** For a search: hidden items it turns up only if a roll goes well (the rest are found at once). */
   search?: { items: HiddenItemDef[]; check: CheckRequest };
+  /** For forcing a lock without its key: the door, unlocked only if the lock's roll goes well. */
+  force?: { door: string; check: CheckRequest };
 }
 
 /** An NPC's routine taking them into or out of the player's sight. */
@@ -324,8 +495,13 @@ export interface TimeOfDay {
 /** What the player sees on the current turn, derived from GameState and the world. */
 export interface SceneView {
   location: LocationDef;
-  exits: { direction: string; name: string }[];
+  /** `locked`: what bars the way (the lock's description), while it's locked. */
+  exits: { direction: string; name: string; locked?: string }[];
   npcs: NpcDef[];
+  /** Ids of the NPCs here who are travelling with the player. */
+  companions: string[];
+  /** Set when the player is back somewhere they've seen before: what's different since. */
+  since?: Revisit;
   /** Everyone else, who isn't here: given to the model so it gets them right if they're mentioned. */
   others: NpcDef[];
   /** NPC ids whose names the player knows; everyone else is shown by appearance. */
@@ -346,7 +522,7 @@ export interface MapView {
   level: number;
   cells: MapCell[];
   /** Exits from a visited place to a neighbouring cell; `to` may not have been visited yet. */
-  links: { from: GridPosition; to: GridPosition }[];
+  links: { from: GridPosition; to: GridPosition; locked?: boolean }[];
 }
 
 export interface MapCell {
@@ -361,6 +537,11 @@ export interface MapCell {
   items: number;
   /** Exits up or down to another level. */
   stairs: { up: boolean; down: boolean };
+  /** What it's like underfoot, and how big it is, for a map that draws it. */
+  terrain: Terrain;
+  size: AreaSize;
+  /** A picture of the place (an image file's path), for frontends that show one: its own, or one drawn. */
+  image?: string;
 }
 
 export interface LogLine {
@@ -372,6 +553,15 @@ export interface LogLine {
 }
 
 /** Something one NPC remembers. Stored per NPC; grows as they witness, talk and hear things. */
+/**
+ * Something one of the game's minds does, for a frontend that shows them at work: an agent asking the language
+ * model something (and getting its answer), or one passing something to another. Agents are "player" (what the
+ * player meant is read from what they typed), "narrator", and each NPC by id.
+ */
+export type Activity =
+  | { type: "thinking"; call: number; agent: string; task: string; phase: "start" | "end" }
+  | { type: "message"; from: string; to: string; kind: "said" | "told" | "seen"; text: string };
+
 export interface NpcMemory {
   id: string;
   npcId: string;

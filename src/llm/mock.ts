@@ -1,6 +1,6 @@
 import type { CompletionRequest, LlmProvider } from "./provider.js";
 
-export type MockResponder = (request: CompletionRequest) => string;
+export type MockResponder = (request: CompletionRequest) => string | Promise<string>;
 
 /** Scripted provider for tests and for running the game without a model. Records every request. */
 export class MockProvider implements LlmProvider {
